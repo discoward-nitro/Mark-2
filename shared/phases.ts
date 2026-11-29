@@ -1,8 +1,9 @@
 /**
- * Shared Data Contracts for SENTINEL Phase 1 through Phase 6.
- * Phase 1 types are active today; Phase 2-6 interfaces define the clean
- * architecture so upcoming phases plug in without rewriting Phase 1.
+ * Shared Data Contracts for SENTINEL v2.
  */
+import type { ProposedPhoneAction } from './phoneActions.ts';
+import type { PlanStep } from './tasks.ts';
+import type { ToolCallRecord } from './tools.ts';
 
 export type MemoryCategory = 'preference' | 'fact' | 'project' | 'habit' | 'other';
 export type MemorySource = 'auto' | 'manual' | 'import';
@@ -21,27 +22,58 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   modelUsed?: string;
+  agentName?: string;
+  toolCalls?: ToolCallRecord[];
+  skillsUsed?: string[];
+  proposedActions?: ProposedPhoneAction[];
+  planSteps?: PlanStep[];
+  imageAttached?: { name: string; mimeType: string };
+  cachedReply?: boolean;
+  localFallback?: boolean;
+  evaluation?: 'up' | 'down';
   createdAt: number;
 }
 
 export interface Conversation {
   id: string;
   title: string;
+  agentId?: string;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
 }
 
+export interface ProviderHealth {
+  status: 'healthy' | 'degraded' | 'cooldown' | 'unconfigured';
+  lastError?: string;
+  lastStatusCode?: number;
+  lastCheckedAt?: number;
+  lastLatencyMs?: number;
+}
+
 export interface AvailableModelOption {
   id: string;
   label: string;
-  provider: 'gemini' | 'groq' | 'openrouter' | 'ollama';
+  provider: 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'custom';
   tier: 'free' | 'local';
   available: boolean;
   description: string;
+  isCustom?: boolean;
+  baseUrl?: string;
+  modelName?: string;
+  maskedKey?: string;
+  health?: ProviderHealth;
 }
 
-// --- Phase 2: Web Research (Designed now, built after Phase 1 confirmation) ---
+export interface VideoProviderStatus {
+  configured: boolean;
+  name: string;
+  baseUrl: string;
+  model: string;
+  maskedKey: string;
+  lastError?: string;
+}
+
 export interface ResearchQuery {
   query: string;
   maxSources: number;
@@ -63,7 +95,6 @@ export interface ResearchReport {
   sources: ResearchSource[];
 }
 
-// --- Phase 3: Planner & Approval Gate (Contract only) ---
 export interface ApprovalActionCard {
   id: string;
   title: string;

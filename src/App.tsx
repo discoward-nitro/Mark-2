@@ -1,14 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Brain,
+  Clapperboard,
+  Cpu,
+  Globe,
+  Layers,
   LogOut,
   Menu,
   MessageSquare,
+  MoreHorizontal,
   Plus,
   Settings,
+  Sparkles,
   UserRound,
+  Wrench,
+  X,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import type { ActivityKind, ActivityLogEntry, ActivityStatus } from '../shared/activityLog';
+import type { CustomAgent } from '../shared/agents';
+import {
+  chunkKnowledgeText,
+  consolidateMemories,
+  extractKnowledgeEdges,
+  filterMemoriesForModel,
+  pruneExpiredMemories,
+  retrieveKnowledgeSnippets,
+  type EpisodicSummary,
+  type KnowledgeDoc,
+  type KnowledgeGraphEdge,
+  type MemoryRetentionConfig,
+} from '../shared/memoryEngine';
 import {
   applyConversationMoodShift,
   createDefaultMoodState,
@@ -16,25 +39,58 @@ import {
   type MoodState,
 } from '../shared/mood';
 import type { AssistantMode, PersonaConfig } from '../shared/persona';
+import { PHONE_ACTION_LABELS, type ProposedPhoneAction } from '../shared/phoneActions';
 import type {
   AvailableModelOption,
   ChatMessage,
   Conversation,
   MemoryCategory,
   MemoryItem,
+  VideoProviderStatus,
 } from '../shared/phases';
-import { ChatView, type PendingMemoryCandidate } from './components/ChatView';
+import type {
+  AndroidAssistantOptIn,
+  LimitProofConfig,
+  PolicyMap,
+  PromptVersion,
+  ReplyEvaluation,
+  SystemSnapshot,
+} from '../shared/policy';
+import { matchRelevantSkills, type Skill } from '../shared/skills';
+import type { PlanStep } from '../shared/tasks';
+import {
+  TOOL_META,
+  type NoteItem,
+  type ReminderItem,
+  type ToolCallRecord,
+  type ToolName,
+  type ToolStateMutation,
+  type WebSource,
+} from '../shared/tools';
+import { AgentsView } from './components/AgentsView';
+import { BrowserView } from './components/BrowserView';
+import {
+  ChatView,
+  type AttachedChatImage,
+  type PendingMemoryCandidate,
+} from './components/ChatView';
+import { CoreLogo } from './components/CoreLogo';
+import { EvolveView } from './components/EvolveView';
 import { HistoryDrawer, HistoryList } from './components/HistoryDrawer';
 import { MemoryView } from './components/MemoryView';
 import { ModeSwitcher } from './components/ModeSwitcher';
+import { OpsHubView, type OpsSubTab } from './components/OpsHubView';
 import { PasscodeGate } from './components/PasscodeGate';
 import { PersonaView } from './components/PersonaView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { SentinelAvatar } from './components/SentinelAvatar';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingsSubTab } from './components/SettingsView';
+import { SkillsView } from './components/SkillsView';
+import { StudioView } from './components/StudioView';
+import { SystemMapView } from './components/SystemMapView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSpeech } from './hooks/useSpeech';
 import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
+import { executeApprovedPhoneAction } from './lib/phoneBridge';
 import {
   addFirestoreMessage,
   buildExportBundle,
@@ -46,24 +102,65 @@ import {
   fetchFirestoreMemories,
   fetchFirestoreMood,
   fetchFirestorePersona,
+  loadLocalActivityLog,
+  loadLocalAgents,
+  loadLocalAndroidOptIn,
   loadLocalConversations,
+  loadLocalEpisodicSummaries,
+  loadLocalEvaluations,
+  loadLocalKnowledgeDocs,
+  loadLocalKnowledgeGraph,
+  loadLocalLimitProof,
   loadLocalMemories,
+  loadLocalMemoryRetention,
   loadLocalMood,
+  loadLocalNotes,
   loadLocalPersona,
+  loadLocalPolicyMap,
+  loadLocalPromptVersions,
+  loadLocalReminders,
+  loadLocalSkills,
+  loadLocalSnapshots,
   makeSafeId,
   saveFirestoreMood,
   saveFirestorePersona,
+  saveLocalActivityLog,
+  saveLocalAgents,
+  saveLocalAndroidOptIn,
   saveLocalConversations,
+  saveLocalEpisodicSummaries,
+  saveLocalEvaluations,
+  saveLocalKnowledgeDocs,
+  saveLocalKnowledgeGraph,
+  saveLocalLimitProof,
   saveLocalMemories,
+  saveLocalMemoryRetention,
   saveLocalMood,
+  saveLocalNotes,
   saveLocalPersona,
+  saveLocalPolicyMap,
+  saveLocalPromptVersions,
+  saveLocalReminders,
+  saveLocalSkills,
+  saveLocalSnapshots,
   selectRelevantMemories,
   updateFirestoreMemory,
   upsertFirestoreConversation,
   validateImportBundle,
 } from './lib/storage';
 
-type TabId = 'chat' | 'memory' | 'persona' | 'settings';
+type TabId =
+  | 'chat'
+  | 'memory'
+  | 'skills'
+  | 'agents'
+  | 'studio'
+  | 'ops'
+  | 'browser'
+  | 'evolve'
+  | 'persona'
+  | 'system'
+  | 'settings';
 
 const FALLBACK_MODEL_OPTIONS: AvailableModelOption[] = [
   {
@@ -72,7 +169,7 @@ const FALLBACK_MODEL_OPTIONS: AvailableModelOption[] = [
     provider: 'gemini',
     tier: 'free',
     available: true,
-    description: 'Fast everyday free-tier model (recommended primary).',
+    description: 'Fast everyday free-tier model with native tool calling.',
   },
   {
     id: 'gemini-3.1-flash-lite',
@@ -83,6 +180,16 @@ const FALLBACK_MODEL_OPTIONS: AvailableModelOption[] = [
     description: 'Lightweight Gemini free-tier fallback.',
   },
 ];
+
+const DEFAULT_VIDEO_PROVIDER: VideoProviderStatus = {
+  configured: false,
+  name: '',
+  baseUrl: '',
+  model: '',
+  maskedKey: '',
+};
+
+const MORE_TABS: TabId[] = ['memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
 
 export default function App() {
   // --- Server Passcode Auth (Token kept strictly in React memory, never localStorage) ---
@@ -95,19 +202,53 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [firebaseSyncStatus, setFirebaseSyncStatus] = useState('Local storage');
 
-  // --- Core App Data ---
+  // --- Navigation & Layout State ---
   const [activeTab, setActiveTab] = useState<TabId>('chat');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
+  const [opsSubTab, setOpsSubTab] = useState<OpsSubTab>('tasks');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+
+  // --- Core App Data ---
   const [persona, setPersona] = useState<PersonaConfig>(() => loadLocalPersona());
   const [mood, setMood] = useState<MoodState>(() => loadLocalMood());
   const [memories, setMemories] = useState<MemoryItem[]>(() => loadLocalMemories());
   const [pendingMemories, setPendingMemories] = useState<PendingMemoryCandidate[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>(() => loadLocalNotes());
+  const [reminders, setReminders] = useState<ReminderItem[]>(() => loadLocalReminders());
+  const [skills, setSkills] = useState<Skill[]>(() => loadLocalSkills());
+  const [agents, setAgents] = useState<CustomAgent[]>(() => loadLocalAgents());
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
+  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(() => loadLocalActivityLog());
   const [conversations, setConversations] = useState<Conversation[]>(() => loadLocalConversations());
   const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
     const loaded = loadLocalConversations();
     return loaded.length > 0 ? loaded.sort((a, b) => b.updatedAt - a.updatedAt)[0].id : null;
   });
   const [models, setModels] = useState<AvailableModelOption[]>(FALLBACK_MODEL_OPTIONS);
+  const [videoProvider, setVideoProvider] = useState<VideoProviderStatus>(DEFAULT_VIDEO_PROVIDER);
+
+  // --- Wave B/C/D Extended State ---
+  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>(() => loadLocalKnowledgeDocs());
+  const [knowledgeGraph, setKnowledgeGraph] = useState<KnowledgeGraphEdge[]>(() =>
+    loadLocalKnowledgeGraph()
+  );
+  const [episodicSummaries, setEpisodicSummaries] = useState<EpisodicSummary[]>(() =>
+    loadLocalEpisodicSummaries()
+  );
+  const [memoryRetention, setMemoryRetention] = useState<MemoryRetentionConfig>(() =>
+    loadLocalMemoryRetention()
+  );
+  const [policyMap, setPolicyMap] = useState<PolicyMap>(() => loadLocalPolicyMap());
+  const [limitProof, setLimitProof] = useState<LimitProofConfig>(() => loadLocalLimitProof());
+  const [evaluations, setEvaluations] = useState<ReplyEvaluation[]>(() => loadLocalEvaluations());
+  const [promptVersions, setPromptVersions] = useState<PromptVersion[]>(() =>
+    loadLocalPromptVersions()
+  );
+  const [snapshots, setSnapshots] = useState<SystemSnapshot[]>(() => loadLocalSnapshots());
+  const [androidOptIn, setAndroidOptIn] = useState<AndroidAssistantOptIn>(() =>
+    loadLocalAndroidOptIn()
+  );
 
   // --- Chat Streaming & Composer State ---
   const [draftText, setDraftText] = useState('');
@@ -126,7 +267,25 @@ export default function App() {
     }
   );
 
-  // Sync browser/Android status bar theme-color with active HUD mode (Jarvis cyan vs Ultron crimson)
+  // Helper to record timestamped Activity Log entries
+  const appendActivityLog = useCallback(
+    (entry: {
+      kind: ActivityKind;
+      title: string;
+      details: string;
+      status: ActivityStatus;
+    }) => {
+      const next: ActivityLogEntry = {
+        id: makeSafeId('act'),
+        timestamp: Date.now(),
+        ...entry,
+      };
+      setActivityLog((prev) => [next, ...prev].slice(0, 300));
+    },
+    []
+  );
+
+  // Sync browser/Android status bar theme-color with active HUD mode
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
@@ -165,50 +324,58 @@ export default function App() {
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
-  // Fetch available server models once unlocked
-  useEffect(() => {
+  // Fetch available server models & video provider status once unlocked
+  const refreshServerModels = useCallback(async () => {
     if (!sessionToken) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch('/api/models', {
-          headers: { Authorization: `Bearer ${sessionToken}` },
-        });
-        if (res.status === 401) {
-          setSessionToken(null);
-          return;
-        }
-        if (res.ok) {
-          const data = (await res.json()) as { models?: AvailableModelOption[] };
-          if (!cancelled && Array.isArray(data.models) && data.models.length > 0) {
-            setModels(data.models);
-          }
-        }
-      } catch {
-        // Keep fallback options when offline
+    try {
+      const res = await fetch('/api/models', {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (res.status === 401) {
+        setSessionToken(null);
+        return;
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+      if (res.ok) {
+        const data = (await res.json()) as {
+          models?: AvailableModelOption[];
+          videoProvider?: VideoProviderStatus;
+        };
+        if (Array.isArray(data.models) && data.models.length > 0) {
+          setModels(data.models);
+        }
+        if (data.videoProvider) {
+          setVideoProvider(data.videoProvider);
+        }
+      }
+    } catch {
+      // Keep cached options when offline
+    }
   }, [sessionToken]);
 
+  useEffect(() => {
+    void refreshServerModels();
+  }, [refreshServerModels]);
+
   // Persist to LocalStorage automatically so offline mode always stays fresh
-  useEffect(() => {
-    saveLocalMemories(memories);
-  }, [memories]);
-
-  useEffect(() => {
-    saveLocalConversations(conversations);
-  }, [conversations]);
-
-  useEffect(() => {
-    saveLocalPersona(persona);
-  }, [persona]);
-
-  useEffect(() => {
-    saveLocalMood(mood);
-  }, [mood]);
+  useEffect(() => { saveLocalMemories(memories); }, [memories]);
+  useEffect(() => { saveLocalConversations(conversations); }, [conversations]);
+  useEffect(() => { saveLocalPersona(persona); }, [persona]);
+  useEffect(() => { saveLocalMood(mood); }, [mood]);
+  useEffect(() => { saveLocalNotes(notes); }, [notes]);
+  useEffect(() => { saveLocalReminders(reminders); }, [reminders]);
+  useEffect(() => { saveLocalSkills(skills); }, [skills]);
+  useEffect(() => { saveLocalAgents(agents); }, [agents]);
+  useEffect(() => { saveLocalActivityLog(activityLog); }, [activityLog]);
+  useEffect(() => { saveLocalKnowledgeDocs(knowledgeDocs); }, [knowledgeDocs]);
+  useEffect(() => { saveLocalKnowledgeGraph(knowledgeGraph); }, [knowledgeGraph]);
+  useEffect(() => { saveLocalEpisodicSummaries(episodicSummaries); }, [episodicSummaries]);
+  useEffect(() => { saveLocalMemoryRetention(memoryRetention); }, [memoryRetention]);
+  useEffect(() => { saveLocalPolicyMap(policyMap); }, [policyMap]);
+  useEffect(() => { saveLocalLimitProof(limitProof); }, [limitProof]);
+  useEffect(() => { saveLocalEvaluations(evaluations); }, [evaluations]);
+  useEffect(() => { saveLocalPromptVersions(promptVersions); }, [promptVersions]);
+  useEffect(() => { saveLocalSnapshots(snapshots); }, [snapshots]);
+  useEffect(() => { saveLocalAndroidOptIn(androidOptIn); }, [androidOptIn]);
 
   // Listen to Firebase Auth state and sync Firestore when signed in
   useEffect(() => {
@@ -271,6 +438,11 @@ export default function App() {
     [conversations, activeConversationId]
   );
 
+  const activeAgent = useMemo(
+    () => (activeAgentId ? agents.find((a) => a.id === activeAgentId) ?? null : null),
+    [agents, activeAgentId]
+  );
+
   // --- Auth Actions ---
   const handleAuthenticated = (token: string) => {
     setSessionToken(token);
@@ -289,7 +461,7 @@ export default function App() {
           headers: { Authorization: `Bearer ${token}` },
         });
       } catch {
-        // Ignore network errors on logout
+        // Ignore network errors
       }
     }
     void checkAuthStatus();
@@ -331,8 +503,24 @@ export default function App() {
     await signOut(auth);
   };
 
-  // --- Persona & Mode Actions ---
+  // --- Persona & Mode Actions (with Wave C Prompt Versioning) ---
   const handleSavePersona = async (next: PersonaConfig) => {
+    if (
+      persona.systemPrompt.trim() &&
+      next.systemPrompt.trim() &&
+      persona.systemPrompt.trim() !== next.systemPrompt.trim()
+    ) {
+      setPromptVersions((prev) => [
+        {
+          id: makeSafeId('pv'),
+          label: `Prompt before edit (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+          systemPrompt: persona.systemPrompt,
+          createdAt: Date.now(),
+        },
+        ...prev,
+      ].slice(0, 15));
+    }
+
     const synced: PersonaConfig = {
       ...next,
       autoMemory: next.memoryAutoSave === 'auto',
@@ -344,6 +532,203 @@ export default function App() {
       } catch (err) {
         console.error(err);
       }
+    }
+  };
+
+  // --- Wave B Knowledge Base, Graph, Episodic & Hygiene Handlers ---
+  const handleAddKnowledgeDoc = async (
+    title: string,
+    source: string,
+    content: string
+  ): Promise<string> => {
+    const id = makeSafeId('kb');
+    const rawChunks = chunkKnowledgeText(id, content);
+    const chunksWithEmb: Array<{ id: string; text: string; embedding?: number[] }> = [];
+    let embeddedCount = 0;
+
+    for (let i = 0; i < rawChunks.length; i += 1) {
+      const c = rawChunks[i];
+      let embedding: number[] | undefined;
+      if (isOnline && sessionToken && memoryRetention.useEmbeddingsWhenAvailable && i < 6) {
+        try {
+          const res = await fetch('/api/embeddings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${sessionToken}`,
+            },
+            body: JSON.stringify({ text: c.text }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { embedding?: number[] | null };
+            if (Array.isArray(data.embedding) && data.embedding.length > 0) {
+              embedding = data.embedding;
+              embeddedCount += 1;
+            }
+          }
+        } catch {
+          // Graceful BM25 fallback
+        }
+      }
+      chunksWithEmb.push({ ...c, embedding });
+    }
+
+    const now = Date.now();
+    const doc: KnowledgeDoc = {
+      id,
+      title,
+      source,
+      content,
+      chunks: chunksWithEmb,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setKnowledgeDocs((prev) => [doc, ...prev]);
+
+    const newEdges = extractKnowledgeEdges(content, title, now);
+    if (newEdges.length > 0) {
+      setKnowledgeGraph((prev) => [...newEdges, ...prev].slice(0, 200));
+    }
+
+    return `Indexed "${title}" (${chunksWithEmb.length} chunks, ${
+      embeddedCount > 0 ? `${embeddedCount} Gemini embeddings + BM25` : 'offline BM25'
+    }).`;
+  };
+
+  const handleRebuildKnowledgeGraph = (): number => {
+    const now = Date.now();
+    const edges: KnowledgeGraphEdge[] = [];
+    for (const doc of knowledgeDocs) {
+      edges.push(...extractKnowledgeEdges(doc.content, doc.title, now));
+    }
+    for (const mem of memories) {
+      edges.push(...extractKnowledgeEdges(mem.content, `Memory (${mem.category})`, now));
+    }
+    const deduped = edges.slice(0, 200);
+    setKnowledgeGraph(deduped);
+    return deduped.length;
+  };
+
+  const handleSummarizeActiveChat = async (): Promise<string> => {
+    if (!activeConversation || activeConversation.messages.length < 2) {
+      return 'Open a conversation with at least 2 messages first to create an episodic summary.';
+    }
+    if (!sessionToken || !isOnline) {
+      return 'Summarizing requires an active online session.';
+    }
+    const transcript = activeConversation.messages
+      .slice(-20)
+      .map((m) => `${m.role === 'user' ? 'User' : 'SENTINEL'}: ${m.content.slice(0, 350)}`)
+      .join('\n');
+
+    try {
+      const res = await fetch('/api/memories/summarize-chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ title: activeConversation.title, transcript }),
+      });
+      if (!res.ok) return 'Could not summarize active chat right now.';
+      const data = (await res.json()) as { summary: string; keyTopics: string[] };
+      const summaryItem: EpisodicSummary = {
+        id: makeSafeId('ep'),
+        conversationId: activeConversation.id,
+        title: activeConversation.title,
+        summary: data.summary,
+        keyTopics: Array.isArray(data.keyTopics) ? data.keyTopics : [],
+        createdAt: Date.now(),
+      };
+      setEpisodicSummaries((prev) => [summaryItem, ...prev]);
+      return `Saved episodic summary for "${activeConversation.title}".`;
+    } catch {
+      return 'Network error while summarizing conversation.';
+    }
+  };
+
+  const handleConsolidateMemories = (): number => {
+    const { consolidated, mergedCount } = consolidateMemories(memories);
+    setMemories(consolidated);
+    return mergedCount;
+  };
+
+  const handlePruneExpired = (): number => {
+    const res = pruneExpiredMemories(memories, episodicSummaries, memoryRetention);
+    setMemories(res.memories);
+    setEpisodicSummaries(res.episodic);
+    return res.removedCount;
+  };
+
+  // --- Wave C Reply Evaluation & Wave D Snapshots / Rollback ---
+  const handleEvaluateMessage = (messageId: string, thumb: 'up' | 'down', modelUsed?: string) => {
+    setConversations((prev) =>
+      prev.map((c) => ({
+        ...c,
+        messages: c.messages.map((m) => (m.id === messageId ? { ...m, evaluation: thumb } : m)),
+      }))
+    );
+    setEvaluations((prev) => [
+      {
+        messageId,
+        thumb,
+        score: thumb === 'up' ? 5 : 2,
+        modelUsed,
+        createdAt: Date.now(),
+      },
+      ...prev.filter((e) => e.messageId !== messageId),
+    ]);
+  };
+
+  const handleCreateSnapshot = (label: string) => {
+    const payload = {
+      persona,
+      memories,
+      skills,
+      agents,
+      knowledgeDocs,
+      policyMap,
+      limitProof,
+      memoryRetention,
+    };
+    const snap: SystemSnapshot = {
+      id: makeSafeId('snap'),
+      label,
+      createdAt: Date.now(),
+      summary: `${memories.length} mem · ${skills.length} skills · ${agents.length} agents · ${knowledgeDocs.length} KB`,
+      payloadJson: JSON.stringify(payload),
+    };
+    setSnapshots((prev) => [snap, ...prev].slice(0, 8));
+  };
+
+  const handleRestoreSnapshot = (snap: SystemSnapshot) => {
+    try {
+      const parsed = JSON.parse(snap.payloadJson) as {
+        persona?: PersonaConfig;
+        memories?: MemoryItem[];
+        skills?: Skill[];
+        agents?: CustomAgent[];
+        knowledgeDocs?: KnowledgeDoc[];
+        policyMap?: PolicyMap;
+        limitProof?: LimitProofConfig;
+        memoryRetention?: MemoryRetentionConfig;
+      };
+      if (parsed.persona) setPersona(parsed.persona);
+      if (Array.isArray(parsed.memories)) setMemories(parsed.memories);
+      if (Array.isArray(parsed.skills)) setSkills(parsed.skills);
+      if (Array.isArray(parsed.agents)) setAgents(parsed.agents);
+      if (Array.isArray(parsed.knowledgeDocs)) setKnowledgeDocs(parsed.knowledgeDocs);
+      if (parsed.policyMap) setPolicyMap(parsed.policyMap);
+      if (parsed.limitProof) setLimitProof(parsed.limitProof);
+      if (parsed.memoryRetention) setMemoryRetention(parsed.memoryRetention);
+      appendActivityLog({
+        kind: 'system',
+        title: 'Snapshot Rollback',
+        details: `Restored "${snap.label}"`,
+        status: 'ok',
+      });
+    } catch {
+      setNotice({ tone: 'warn', text: 'Could not parse snapshot data.' });
     }
   };
 
@@ -363,7 +748,7 @@ export default function App() {
     }
   };
 
-  // --- Memory Actions ---
+  // --- Memory, Notes & Reminders Actions ---
   const handleAddMemory = async (
     content: string,
     category: MemoryCategory,
@@ -438,6 +823,114 @@ export default function App() {
     }
   };
 
+  const applyToolStateMutation = useCallback((mutation: ToolStateMutation) => {
+    if (mutation.type === 'add_note') {
+      setNotes((prev) => [mutation.note, ...prev]);
+    } else if (mutation.type === 'delete_note') {
+      setNotes((prev) => prev.filter((n) => n.id !== mutation.id));
+    } else if (mutation.type === 'add_reminder') {
+      setReminders((prev) => [mutation.reminder, ...prev]);
+    } else if (mutation.type === 'complete_reminder') {
+      setReminders((prev) =>
+        prev.map((r) => (r.id === mutation.id ? { ...r, completed: true } : r))
+      );
+    } else if (mutation.type === 'delete_reminder') {
+      setReminders((prev) => prev.filter((r) => r.id !== mutation.id));
+    }
+  }, []);
+
+  // --- Skills & Agents Actions ---
+  const handleSaveSkill = (skill: Skill) => {
+    setSkills((prev) => {
+      const exists = prev.some((s) => s.id === skill.id);
+      return exists ? prev.map((s) => (s.id === skill.id ? skill : s)) : [skill, ...prev];
+    });
+  };
+
+  const handleToggleSkill = (id: string) => {
+    setSkills((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled, updatedAt: Date.now() } : s))
+    );
+  };
+
+  const handleDeleteSkill = (id: string) => {
+    setSkills((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  const handleImportSkills = (imported: Skill[]) => {
+    setSkills((prev) => {
+      const existingNames = new Set(prev.map((s) => s.name.toLowerCase()));
+      const fresh = imported.filter((s) => !existingNames.has(s.name.toLowerCase()));
+      return [...fresh, ...prev];
+    });
+  };
+
+  const handleSaveAgent = (agent: CustomAgent) => {
+    setAgents((prev) => {
+      const exists = prev.some((a) => a.id === agent.id);
+      return exists ? prev.map((a) => (a.id === agent.id ? agent : a)) : [agent, ...prev];
+    });
+  };
+
+  const handleDeleteAgent = (id: string) => {
+    setAgents((prev) => prev.filter((a) => a.id !== id));
+    if (activeAgentId === id) {
+      setActiveAgentId(null);
+    }
+  };
+
+  const handleChatWithAgent = (agent: CustomAgent) => {
+    setActiveAgentId(agent.id);
+    setActiveConversationId(null);
+    setActiveTab('chat');
+  };
+
+  // --- Phone Action Approve / Reject Gate (Step 7) ---
+  const handleDecidePhoneAction = (
+    messageId: string,
+    action: ProposedPhoneAction,
+    approved: boolean
+  ) => {
+    let nextStatus: ProposedPhoneAction['status'] = 'rejected';
+    let resultMessage = 'Rejected by you. Action was not executed.';
+
+    if (approved) {
+      const exec = executeApprovedPhoneAction(action.type, action.target, action.extra ?? '');
+      nextStatus = 'approved';
+      resultMessage = exec.message;
+      appendActivityLog({
+        kind: 'action_approved',
+        title: `Approved: ${PHONE_ACTION_LABELS[action.type] || action.type}`,
+        details: `${action.target} — ${exec.message}`,
+        status: exec.status,
+      });
+    } else {
+      appendActivityLog({
+        kind: 'action_rejected',
+        title: `Rejected: ${PHONE_ACTION_LABELS[action.type] || action.type}`,
+        details: `${action.target}${action.reason ? ` (${action.reason})` : ''}`,
+        status: 'rejected',
+      });
+    }
+
+    const decidedAt = Date.now();
+    setConversations((prev) =>
+      prev.map((conv) => ({
+        ...conv,
+        messages: conv.messages.map((msg) =>
+          msg.id === messageId
+            ? {
+                ...msg,
+                proposedActions: (msg.proposedActions ?? []).map((a) =>
+                  a.id === action.id ? { ...a, status: nextStatus, resultMessage, decidedAt } : a
+                ),
+              }
+            : msg
+        ),
+      }))
+    );
+  };
+
   // --- Conversation Actions ---
   const handleNewChat = () => {
     streamAbortRef.current?.abort();
@@ -475,9 +968,15 @@ export default function App() {
     }
   };
 
-  // --- Export / Import ---
+  // --- Export / Import (v3 includes notes, reminders, skills, agents, activityLog) ---
   const handleExportData = () => {
-    const bundle = buildExportBundle(persona, memories, conversations, mood);
+    const bundle = buildExportBundle(persona, memories, conversations, mood, {
+      notes,
+      reminders,
+      skills,
+      agents,
+      activityLog,
+    });
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -510,6 +1009,18 @@ export default function App() {
     if (result.conversations.length > 0) {
       setConversations((prev) => [...result.conversations, ...prev]);
     }
+    if (result.notes.length > 0) {
+      setNotes((prev) => [...result.notes, ...prev]);
+    }
+    if (result.reminders.length > 0) {
+      setReminders((prev) => [...result.reminders, ...prev]);
+    }
+    if (result.skills.length > 0) {
+      handleImportSkills(result.skills);
+    }
+    if (result.agents.length > 0) {
+      setAgents((prev) => [...result.agents, ...prev]);
+    }
 
     if (result.persona) {
       await handleSavePersona(result.persona);
@@ -530,18 +1041,17 @@ export default function App() {
       result.blockedMemoriesCount > 0
         ? ` (${result.blockedMemoriesCount} sensitive item${result.blockedMemoriesCount === 1 ? '' : 's'} blocked for safety)`
         : '';
-    return `Imported ${result.memories.length} memories and ${result.conversations.length} chats${skippedText}.`;
+    return `Imported ${result.memories.length} memories, ${result.conversations.length} chats, ${result.notes.length} notes, and ${result.skills.length} skills${skippedText}.`;
   };
 
-  // --- Streaming Chat + Mood Shift + Memory Ask/Auto/Off ---
-  const handleSendMessage = async (text: string) => {
+  // --- Streaming Chat + Function Calling + Skills + Agent Forge + Vision + RAG + Plans ---
+  const handleSendMessage = async (text: string, image?: AttachedChatImage | null) => {
     if (!sessionToken || isStreaming) return;
     setNotice(null);
     speech.stopListening();
 
     const now = Date.now();
 
-    // Find timestamp of last user message across conversations to detect absence ("being ignored")
     let lastUserMsgAt: number | null = null;
     for (const c of conversations) {
       for (let i = c.messages.length - 1; i >= 0; i -= 1) {
@@ -554,7 +1064,6 @@ export default function App() {
       }
     }
 
-    // Shift simulated mood from this message and persist
     const updatedMood = applyConversationMoodShift(mood, text, lastUserMsgAt, now);
     setMood(updatedMood);
     if (firebaseUser) {
@@ -565,6 +1074,7 @@ export default function App() {
       id: makeSafeId('msg'),
       role: 'user',
       content: text,
+      imageAttached: image ? { name: image.name, mimeType: image.mimeType } : undefined,
       createdAt: now,
     };
     const assistantMsgId = makeSafeId('msg');
@@ -572,12 +1082,16 @@ export default function App() {
       id: assistantMsgId,
       role: 'assistant',
       content: '',
+      agentName: activeAgent?.name,
+      toolCalls: [],
+      proposedActions: [],
+      planSteps: [],
       createdAt: now + 1,
     };
 
     let convId = activeConversationId;
     let historyForModel: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-    let convTitle = text.slice(0, 64);
+    let convTitle = activeAgent ? `${activeAgent.name}: ${text.slice(0, 48)}` : text.slice(0, 64);
 
     if (convId && activeConversation) {
       historyForModel = activeConversation.messages.map((m) => ({
@@ -601,6 +1115,7 @@ export default function App() {
       const newConv: Conversation = {
         id: convId,
         title: convTitle,
+        agentId: activeAgent?.id,
         messages: [userMsg, assistantPlaceholder],
         createdAt: now,
         updatedAt: now,
@@ -628,10 +1143,46 @@ export default function App() {
       })();
     }
 
-    const relevant = selectRelevantMemories(text, memories, 12).map((m) => ({
+    // Wave B: Privacy-filtered memory selection + RAG Knowledge Base retrieval
+    const eligibleMemories = filterMemoriesForModel(memories, memoryRetention);
+    const relevant = selectRelevantMemories(text, eligibleMemories, 12).map((m) => ({
       content: m.content,
       category: m.category,
     }));
+
+    let kbSnippets: Array<{ title: string; source: string; snippet: string }> = [];
+    if (
+      knowledgeDocs.length > 0 &&
+      !memoryRetention.excludedCategories.includes('knowledge')
+    ) {
+      let queryEmb: number[] | undefined;
+      if (isOnline && memoryRetention.useEmbeddingsWhenAvailable) {
+        try {
+          const embRes = await fetch('/api/embeddings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${sessionToken}`,
+            },
+            body: JSON.stringify({ text }),
+          });
+          if (embRes.ok) {
+            const embData = (await embRes.json()) as { embedding?: number[] | null };
+            if (Array.isArray(embData.embedding)) queryEmb = embData.embedding;
+          }
+        } catch {
+          // Graceful BM25 fallback
+        }
+      }
+      kbSnippets = retrieveKnowledgeSnippets(text, knowledgeDocs, queryEmb, 4).map((s) => ({
+        title: s.title,
+        source: s.source,
+        snippet: s.snippet,
+      }));
+    }
+
+    // Match relevant enabled skills (plus any skills explicitly linked to activeAgent)
+    const matchedSkills = matchRelevantSkills(text, skills, activeAgent?.skillIds);
 
     // Memory extraction honoring Ask first / Auto / Off
     if (persona.memoryAutoSave !== 'off') {
@@ -691,6 +1242,20 @@ export default function App() {
     let fullReply = '';
     let resolvedModelLabel = '';
 
+    const updateAssistantMessage = (updater: (msg: ChatMessage) => ChatMessage) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === currentConvId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) => (m.id === assistantMsgId ? updater(m) : m)),
+              }
+            : c
+        )
+      );
+    };
+
     try {
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
@@ -701,6 +1266,7 @@ export default function App() {
         signal: controller.signal,
         body: JSON.stringify({
           message: text,
+          image: image ? { mimeType: image.mimeType, base64: image.base64 } : null,
           model: persona.preferredModel,
           history: historyForModel,
           persona: {
@@ -711,6 +1277,23 @@ export default function App() {
           },
           mood: updatedMood,
           memories: relevant,
+          knowledgeSnippets: kbSnippets,
+          policy: policyMap,
+          limitProof,
+          activeSkills: matchedSkills.map((s) => ({
+            name: s.name,
+            instructions: s.instructions,
+          })),
+          activeAgent: activeAgent
+            ? {
+                name: activeAgent.name,
+                personality: activeAgent.personality,
+                rules: activeAgent.rules,
+              }
+            : null,
+          allowedTools: activeAgent ? activeAgent.allowedTools : undefined,
+          notes,
+          reminders,
         }),
       });
 
@@ -746,39 +1329,109 @@ export default function App() {
             if (!payloadRaw) continue;
             try {
               const payload = JSON.parse(payloadRaw) as {
+                id?: string;
+                name?: string;
+                args?: Record<string, unknown>;
+                ok?: boolean;
+                summary?: string;
+                sources?: WebSource[];
+                stateMutation?: ToolStateMutation;
+                proposedAction?: ProposedPhoneAction;
+                steps?: PlanStep[];
                 text?: string;
                 modelLabel?: string;
                 fallbackFrom?: string;
+                cachedReply?: boolean;
+                localFallback?: boolean;
+                skillsUsed?: string[];
+                triggeredTaskTitles?: string[];
                 error?: string;
               };
 
               if (currentEvent === 'meta') {
                 resolvedModelLabel = payload.modelLabel || '';
+                const usedSkills = Array.isArray(payload.skillsUsed) ? payload.skillsUsed : [];
+                updateAssistantMessage((m) => ({
+                  ...m,
+                  modelUsed: resolvedModelLabel || m.modelUsed,
+                  skillsUsed: usedSkills.length > 0 ? usedSkills : m.skillsUsed,
+                  cachedReply: Boolean(payload.cachedReply),
+                  localFallback: Boolean(payload.localFallback),
+                }));
                 if (payload.fallbackFrom) {
                   setNotice({
                     tone: 'info',
                     text: `${payload.fallbackFrom} was busy — switched automatically to ${resolvedModelLabel}.`,
                   });
+                } else if (Array.isArray(payload.triggeredTaskTitles) && payload.triggeredTaskTitles.length > 0) {
+                  setNotice({
+                    tone: 'info',
+                    text: `Triggered task(s): ${payload.triggeredTaskTitles.join(', ')}`,
+                  });
                 }
+              } else if (currentEvent === 'plan' && Array.isArray(payload.steps)) {
+                const planSteps = payload.steps;
+                updateAssistantMessage((m) => ({
+                  ...m,
+                  planSteps,
+                }));
+              } else if (currentEvent === 'tool_call' && payload.id && payload.name) {
+                const record: ToolCallRecord = {
+                  id: payload.id,
+                  name: payload.name,
+                  args: payload.args ?? {},
+                  status: 'running',
+                  timestamp: Date.now(),
+                };
+                updateAssistantMessage((m) => ({
+                  ...m,
+                  toolCalls: [...(m.toolCalls ?? []), record],
+                }));
+              } else if (currentEvent === 'tool_result' && payload.id && payload.name) {
+                const status = payload.ok ? 'ok' : 'error';
+                const summary = payload.summary || (payload.ok ? 'Completed.' : 'Failed.');
+                const toolMeta = TOOL_META[payload.name as ToolName];
+
+                if (payload.stateMutation) {
+                  applyToolStateMutation(payload.stateMutation);
+                }
+
+                appendActivityLog({
+                  kind: 'tool_call',
+                  title: `Tool: ${toolMeta?.label || payload.name}`,
+                  details: summary,
+                  status,
+                });
+
+                if (payload.proposedAction) {
+                  appendActivityLog({
+                    kind: 'action_proposed',
+                    title: `Proposed: ${PHONE_ACTION_LABELS[payload.proposedAction.type] || payload.proposedAction.type}`,
+                    details: `${payload.proposedAction.target} — ${payload.proposedAction.reason}`,
+                    status: 'pending',
+                  });
+                }
+
+                updateAssistantMessage((m) => ({
+                  ...m,
+                  toolCalls: (m.toolCalls ?? []).map((tc) =>
+                    tc.id === payload.id
+                      ? { ...tc, status, summary, sources: payload.sources }
+                      : tc
+                  ),
+                  proposedActions: payload.proposedAction
+                    ? [...(m.proposedActions ?? []), payload.proposedAction]
+                    : m.proposedActions,
+                }));
               } else if (currentEvent === 'chunk' && payload.text) {
                 fullReply += payload.text;
                 const snapshot = fullReply;
                 const labelSnapshot = resolvedModelLabel;
-                setConversations((prev) =>
-                  prev.map((c) =>
-                    c.id === currentConvId
-                      ? {
-                          ...c,
-                          updatedAt: Date.now(),
-                          messages: c.messages.map((m) =>
-                            m.id === assistantMsgId
-                              ? { ...m, content: snapshot, modelUsed: labelSnapshot || m.modelUsed }
-                              : m
-                          ),
-                        }
-                      : c
-                  )
-                );
+                updateAssistantMessage((m) => ({
+                  ...m,
+                  content: snapshot,
+                  modelUsed: labelSnapshot || m.modelUsed,
+                }));
               } else if (currentEvent === 'error') {
                 throw new Error(payload.error || 'Model returned an error.');
               }
@@ -802,28 +1455,17 @@ export default function App() {
           createdAt: Date.now(),
         }).catch((err) => console.error(err));
       }
+
+      // Refresh model health indicators in background
+      void refreshServerModels();
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         const message =
           err instanceof Error ? err.message : 'Unable to reach SENTINEL right now.';
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id === currentConvId
-              ? {
-                  ...c,
-                  messages: c.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content:
-                            fullReply || `Could not complete this reply: ${message}`,
-                        }
-                      : m
-                  ),
-                }
-              : c
-          )
-        );
+        updateAssistantMessage((m) => ({
+          ...m,
+          content: fullReply || `Could not complete this reply: ${message}`,
+        }));
       }
     } finally {
       setIsStreaming(false);
@@ -856,25 +1498,62 @@ export default function App() {
     ? `Firestore cloud (${firebaseSyncStatus})`
     : 'Local device storage';
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     id: TabId;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'skills', label: 'Skills', icon: Wrench },
+    { id: 'agents', label: 'Agents', icon: Bot },
+    { id: 'studio', label: 'Studio', icon: Clapperboard },
     { id: 'memory', label: 'Memory', icon: Brain },
+    { id: 'ops', label: 'Ops Hub', icon: Cpu },
+    { id: 'browser', label: 'Browser', icon: Globe },
+    { id: 'evolve', label: 'Evolve', icon: Sparkles },
     { id: 'persona', label: 'Persona', icon: UserRound },
+    { id: 'system', label: '184 Map', icon: Layers },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const activeTitle =
-    activeTab === 'chat'
-      ? activeConversation?.title || persona.name
-      : activeTab === 'memory'
-        ? 'Memory vault'
-        : activeTab === 'persona'
-          ? 'Personality'
-          : 'Settings';
+  const mobilePrimaryNav: Array<{
+    id: TabId;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'skills', label: 'Skills', icon: Wrench },
+    { id: 'agents', label: 'Agents', icon: Bot },
+    { id: 'studio', label: 'Studio', icon: Clapperboard },
+  ];
+
+  const mobileMoreNav = allNavItems.filter((item) => MORE_TABS.includes(item.id));
+  const isMoreTabActive = MORE_TABS.includes(activeTab);
+
+  const tabTitles: Record<TabId, string> = {
+    chat: activeAgent ? activeAgent.name : activeConversation?.title || persona.name,
+    memory: 'Memory & RAG Vault',
+    skills: 'Skills',
+    agents: 'Agent Forge',
+    studio: 'Creator Studio',
+    ops: 'Ops & Autonomy Hub',
+    browser: 'Browser & Reader',
+    evolve: 'Evolve',
+    persona: 'Personality',
+    system: '184-Module System Map',
+    settings: 'Settings',
+  };
+
+  const openRemindersCount = reminders.filter((r) => !r.completed).length;
+  const eligibleMemoriesCount = filterMemoriesForModel(memories, memoryRetention).length;
+
+  const coreHeaderState = isStreaming
+    ? 'thinking'
+    : speech.isListening
+      ? 'listening'
+      : speech.isSpeaking
+        ? 'speaking'
+        : 'idle';
 
   return (
     <div
@@ -887,8 +1566,9 @@ export default function App() {
       {/* Desktop Persistent HUD Sidebar */}
       <aside className="relative z-10 hidden lg:flex flex-col h-full hud-glass border-y-0 border-l-0 p-4 min-h-0">
         <div className="flex items-center justify-between pb-3.5 mb-3 border-b border-white/10">
-          <div className="flex items-center gap-3 min-w-0">
-            <SentinelAvatar size="sm" className="border-[var(--hud-border-strong)]" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Wave 0 Spec: 44px Header CoreLogo */}
+            <CoreLogo size={44} mode={persona.mode} state={coreHeaderState} showBrackets={false} />
             <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
               {persona.name}
             </span>
@@ -909,12 +1589,12 @@ export default function App() {
           <ModeSwitcher mode={persona.mode} onChange={handleChangeMode} compact />
         </div>
 
-        {/* Desktop Primary Nav */}
+        {/* Desktop Primary Nav (All 11 Tabs) */}
         <nav
           aria-label="Main navigation"
           className="grid grid-cols-2 gap-1.5 pb-3.5 mb-3 border-b border-white/10"
         >
-          {navItems.map((item) => {
+          {allNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -922,14 +1602,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap border ${
+                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap border ${
                   active
                     ? 'bg-[var(--hud-accent-soft)] border-[var(--hud-border-strong)] text-white'
                     : 'border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'hud-accent-text' : ''}`} />
-                <span>{item.label}</span>
+                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'hud-accent-text' : ''}`} />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
@@ -941,6 +1621,8 @@ export default function App() {
             conversations={conversations}
             activeId={activeConversationId}
             onSelect={(id) => {
+              const target = conversations.find((c) => c.id === id);
+              setActiveAgentId(target?.agentId ?? null);
               setActiveConversationId(id);
               setActiveTab('chat');
             }}
@@ -952,15 +1634,15 @@ export default function App() {
         <div className="pt-3 mt-2 border-t border-white/10 space-y-2">
           <PWAInstallButton compact />
           <div className="text-[11px] text-slate-400 font-mono tabular-nums px-1 truncate">
-            {memories.length} memories · {persona.mode.toUpperCase()}
+            {memories.length} mem · {knowledgeDocs.length} KB · {persona.mode.toUpperCase()}
           </div>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="relative z-10 flex flex-col flex-1 min-h-0 overflow-hidden">
-        {/* Mobile Compact Top HUD Bar */}
-        <header className="lg:hidden sticky top-0 z-30 h-[52px] pt-safe hud-glass border-x-0 border-t-0 px-2 flex items-center justify-between gap-2 shrink-0">
+        {/* Mobile Compact Top HUD Bar (Wave 0 Spec: 44px Header CoreLogo) */}
+        <header className="lg:hidden sticky top-0 z-30 h-[56px] pt-safe hud-glass border-x-0 border-t-0 px-2 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -971,9 +1653,9 @@ export default function App() {
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <SentinelAvatar size="sm" className="w-7 h-7 border-[var(--hud-border-strong)]" />
+            <CoreLogo size={44} mode={persona.mode} state={coreHeaderState} showBrackets={false} />
             <span className="font-display text-sm font-semibold text-white truncate">
-              {activeTitle}
+              {tabTitles[activeTab]}
             </span>
           </div>
 
@@ -994,14 +1676,18 @@ export default function App() {
               messages={activeConversation?.messages ?? []}
               persona={persona}
               mood={mood}
+              activeAgent={activeAgent}
+              onExitAgent={() => setActiveAgentId(null)}
               isStreaming={isStreaming}
               isOnline={isOnline}
               notice={notice}
               pendingMemories={pendingMemories}
               onApproveMemory={(cand) => void handleApprovePendingMemory(cand)}
               onDismissMemory={handleDismissPendingMemory}
+              onDecidePhoneAction={handleDecidePhoneAction}
+              onEvaluateMessage={handleEvaluateMessage}
               onDismissNotice={() => setNotice(null)}
-              onSendMessage={(text) => void handleSendMessage(text)}
+              onSendMessage={(text, img) => void handleSendMessage(text, img)}
               onStopStreaming={() => streamAbortRef.current?.abort()}
               onChangeMode={handleChangeMode}
               sttSupported={speech.sttSupported}
@@ -1016,35 +1702,179 @@ export default function App() {
               onStopSpeaking={speech.stopSpeaking}
               draftText={draftText}
               onDraftChange={setDraftText}
+              openRemindersCount={openRemindersCount}
+              notesCount={notes.length}
+              knowledgeDocsCount={knowledgeDocs.length}
+              activeMemoriesCount={eligibleMemoriesCount}
+              excludedCategories={memoryRetention.excludedCategories}
+              limitProof={limitProof}
+              visionAllowed={policyMap.vision_upload !== 'deny'}
             />
           )}
 
           {activeTab === 'memory' && (
             <MemoryView
               memories={memories}
+              notes={notes}
+              reminders={reminders}
+              knowledgeDocs={knowledgeDocs}
+              knowledgeGraph={knowledgeGraph}
+              episodicSummaries={episodicSummaries}
+              memoryRetention={memoryRetention}
               storageLabel={storageLabel}
               memoryAutoSave={persona.memoryAutoSave}
+              isOnline={isOnline}
               onAddMemory={(content, cat) => handleAddMemory(content, cat, 'manual')}
               onUpdateMemory={handleUpdateMemory}
               onDeleteMemory={handleDeleteMemory}
+              onAddNote={(title, body) =>
+                setNotes((prev) => [
+                  {
+                    id: makeSafeId('note'),
+                    title,
+                    body,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                  },
+                  ...prev,
+                ])
+              }
+              onDeleteNote={(id) => setNotes((prev) => prev.filter((n) => n.id !== id))}
+              onAddReminder={(text, dueLabel) =>
+                setReminders((prev) => [
+                  {
+                    id: makeSafeId('rem'),
+                    text,
+                    dueLabel,
+                    completed: false,
+                    createdAt: Date.now(),
+                  },
+                  ...prev,
+                ])
+              }
+              onToggleReminder={(id) =>
+                setReminders((prev) =>
+                  prev.map((r) => (r.id === id ? { ...r, completed: !r.completed } : r))
+                )
+              }
+              onDeleteReminder={(id) => setReminders((prev) => prev.filter((r) => r.id !== id))}
+              onAddKnowledgeDoc={handleAddKnowledgeDoc}
+              onDeleteKnowledgeDoc={(id) =>
+                setKnowledgeDocs((prev) => prev.filter((d) => d.id !== id))
+              }
+              onRebuildKnowledgeGraph={handleRebuildKnowledgeGraph}
+              onSummarizeActiveChat={handleSummarizeActiveChat}
+              onDeleteEpisodicSummary={(id) =>
+                setEpisodicSummaries((prev) => prev.filter((e) => e.id !== id))
+              }
+              onConsolidateMemories={handleConsolidateMemories}
+              onPruneExpired={handlePruneExpired}
+              onUpdateMemoryRetention={setMemoryRetention}
               onExportData={handleExportData}
               onImportData={handleImportData}
             />
+          )}
+
+          {activeTab === 'skills' && (
+            <SkillsView
+              skills={skills}
+              recentUserMessages={conversations
+                .flatMap((c) => c.messages)
+                .filter((m) => m.role === 'user')
+                .slice(-15)
+                .map((m) => m.content)}
+              sessionToken={sessionToken}
+              isOnline={isOnline}
+              onSaveSkill={handleSaveSkill}
+              onToggleSkill={handleToggleSkill}
+              onDeleteSkill={handleDeleteSkill}
+              onImportSkills={handleImportSkills}
+            />
+          )}
+
+          {activeTab === 'agents' && (
+            <AgentsView
+              agents={agents}
+              activeAgentId={activeAgentId}
+              skills={skills}
+              persona={persona}
+              sessionToken={sessionToken}
+              isOnline={isOnline}
+              onSaveAgent={handleSaveAgent}
+              onDeleteAgent={handleDeleteAgent}
+              onChatWithAgent={handleChatWithAgent}
+              onReturnToSentinel={() => {
+                setActiveAgentId(null);
+                setActiveTab('chat');
+              }}
+            />
+          )}
+
+          {activeTab === 'studio' && (
+            <StudioView
+              mode={persona.mode}
+              sessionToken={sessionToken}
+              isOnline={isOnline}
+              videoProvider={videoProvider}
+              onLogActivity={appendActivityLog}
+              onOpenVideoSettings={() => {
+                setSettingsSubTab('video');
+                setActiveTab('settings');
+              }}
+            />
+          )}
+
+          {activeTab === 'ops' && (
+            <OpsHubView
+              initialSubTab={opsSubTab}
+              sessionToken={sessionToken}
+              policyMap={policyMap}
+              limitProof={limitProof}
+              androidOptIn={androidOptIn}
+              snapshots={snapshots}
+              evaluations={evaluations}
+              openRemindersCount={openRemindersCount}
+              notesCount={notes.length}
+              onUpdatePolicy={setPolicyMap}
+              onUpdateLimitProof={setLimitProof}
+              onUpdateAndroidOptIn={setAndroidOptIn}
+              onCreateSnapshot={handleCreateSnapshot}
+              onRestoreSnapshot={handleRestoreSnapshot}
+              onDeleteSnapshot={(id) => setSnapshots((prev) => prev.filter((s) => s.id !== id))}
+              onLogActivity={(title, details, status) =>
+                appendActivityLog({ kind: 'system', title, details, status })
+              }
+            />
+          )}
+
+          {activeTab === 'browser' && (
+            <BrowserView sessionToken={sessionToken} isOnline={isOnline} />
+          )}
+
+          {activeTab === 'evolve' && (
+            <EvolveView sessionToken={sessionToken} isOnline={isOnline} />
           )}
 
           {activeTab === 'persona' && (
             <PersonaView
               persona={persona}
               mood={mood}
+              promptVersions={promptVersions}
               onSavePersona={handleSavePersona}
               onResetMood={handleResetMood}
             />
           )}
 
+          {activeTab === 'system' && <SystemMapView />}
+
           {activeTab === 'settings' && (
             <SettingsView
+              initialSubTab={settingsSubTab}
               persona={persona}
               models={models}
+              videoProvider={videoProvider}
+              activityLog={activityLog}
+              sessionToken={sessionToken}
               availableVoices={speech.availableVoices}
               ttsSupported={speech.ttsSupported}
               isSpeaking={speech.isSpeaking}
@@ -1052,6 +1882,10 @@ export default function App() {
               firebaseUserEmail={firebaseUser?.email ?? null}
               firebaseSyncStatus={firebaseSyncStatus}
               onUpdatePersona={handleSavePersona}
+              onModelsUpdated={setModels}
+              onVideoProviderUpdated={setVideoProvider}
+              onRefreshModels={refreshServerModels}
+              onClearActivityLog={() => setActivityLog([])}
               onTestVoice={() =>
                 speech.speakText(
                   persona.mode === 'ultron'
@@ -1075,19 +1909,22 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Bottom HUD Nav Bar */}
+        {/* Mobile Bottom HUD Nav Bar (5 crisp slots: Chat, Skills, Agents, Studio, More) */}
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden sticky bottom-0 z-30 hud-glass border-x-0 border-b-0 grid grid-cols-4 h-14 pb-safe shrink-0"
+          className="lg:hidden sticky bottom-0 z-30 hud-glass border-x-0 border-b-0 grid grid-cols-5 h-14 pb-safe shrink-0"
         >
-          {navItems.map((item) => {
+          {mobilePrimaryNav.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = activeTab === item.id && !moreSheetOpen;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  setMoreSheetOpen(false);
+                  setActiveTab(item.id);
+                }}
                 className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
                   active ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
                 }`}
@@ -1097,8 +1934,71 @@ export default function App() {
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => setMoreSheetOpen((v) => !v)}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+              isMoreTabActive || moreSheetOpen ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[11px] font-medium whitespace-nowrap">More</span>
+          </button>
         </nav>
       </div>
+
+      {/* Mobile "More" HUD Bottom Sheet */}
+      {moreSheetOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex items-end"
+          onClick={() => setMoreSheetOpen(false)}
+        >
+          <div
+            className="w-full hud-glass-elevated rounded-t-3xl p-5 pb-8 space-y-4 border-x-0 border-b-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                More modules
+              </span>
+              <button
+                type="button"
+                onClick={() => setMoreSheetOpen(false)}
+                aria-label="Close menu"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {mobileMoreNav.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (item.id === 'settings') setSettingsSubTab('general');
+                      setActiveTab(item.id);
+                      setMoreSheetOpen(false);
+                    }}
+                    className={`min-h-[52px] px-4 rounded-2xl border flex items-center gap-3 text-sm font-semibold transition-all ${
+                      active
+                        ? 'bg-[var(--hud-accent-soft)] border-[var(--hud-border-strong)] text-white'
+                        : 'border-white/10 bg-black/35 text-slate-200 hover:text-white'
+                    }`}
+                  >
+                    <Icon className={`w-5 h-5 shrink-0 ${active ? 'hud-accent-text' : 'text-slate-400'}`} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Slide-Over Chat History Drawer */}
       <HistoryDrawer
@@ -1107,6 +2007,8 @@ export default function App() {
         conversations={conversations}
         activeId={activeConversationId}
         onSelect={(id) => {
+          const target = conversations.find((c) => c.id === id);
+          setActiveAgentId(target?.agentId ?? null);
           setActiveConversationId(id);
           setActiveTab('chat');
         }}

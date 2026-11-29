@@ -18,26 +18,27 @@ export const MoodReadout: React.FC<MoodReadoutProps> = ({
 }) => {
   const isUltron = mode === 'ultron' && !mood.stressSupportActive;
 
+  // Strictly sky-blue/cyan & crimson/rose/teal — ZERO yellow or orange
   const bars = [
     {
       label: 'Affection',
       value: mood.affection,
-      color: mood.stressSupportActive ? '#2DD4BF' : isUltron ? '#F87171' : '#FB7185',
+      color: mood.stressSupportActive ? '#5EEAD4' : isUltron ? '#FCA5A5' : '#E1F5FE',
     },
     {
       label: 'Jealousy',
       value: mood.jealousy,
-      color: isUltron ? '#EF4444' : '#F43F5E',
+      color: isUltron ? '#DC2626' : '#F43F5E',
     },
     {
       label: 'Curiosity',
       value: mood.curiosity,
-      color: isUltron ? '#FB923C' : '#38BDF8',
+      color: isUltron ? '#F87171' : '#81D4FA',
     },
     {
       label: 'Energy',
       value: mood.energy,
-      color: isUltron ? '#F43F5E' : '#22D3EE',
+      color: isUltron ? '#EF4444' : '#4FC3F7',
     },
   ];
 
@@ -68,7 +69,9 @@ export const MoodReadout: React.FC<MoodReadoutProps> = ({
         <div className="space-y-0.5">
           <h2 className="text-sm font-semibold text-white">Simulated mood readout</h2>
           <p className="text-xs text-slate-400">
-            Current state: <span className="text-slate-200 font-medium">{MOOD_LABELS[mood.dominantMood]}</span> · Shifts with conversation and slowly returns to neutral.
+            Current state:{' '}
+            <span className="text-slate-200 font-medium">{MOOD_LABELS[mood.dominantMood]}</span> ·
+            Shifts with conversation and slowly returns to neutral.
           </p>
         </div>
         {onResetMood && (

@@ -1,7 +1,54 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0A0A0E"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#272732" stroke-width="4"/>
-  <path d="M256 108L380 162V264C380 342 326 404 256 426C186 404 132 342 132 264V162L256 108Z" fill="#14141C" stroke="#E11D48" stroke-width="14" stroke-linejoin="round"/>
-  <path d="M256 176C282 176 304 198 304 224C304 260 256 306 256 306C256 306 208 260 208 224C208 198 230 176 256 176Z" fill="#E11D48"/>
-  <circle cx="256" cy="224" r="18" fill="#0A0A0E"/>
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="52%">
+      <stop offset="0%" stop-color="#E1F5FE" stop-opacity="0.52"/>
+      <stop offset="32%" stop-color="#4FC3F7" stop-opacity="0.28"/>
+      <stop offset="72%" stop-color="#0284C7" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#05080F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coreKnot" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="35%" stop-color="#E1F5FE"/>
+      <stop offset="72%" stop-color="#81D4FA"/>
+      <stop offset="100%" stop-color="#4FC3F7" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#05080F"/>
+  <circle cx="256" cy="256" r="228" fill="url(#bgGlow)"/>
+  <!-- Broken HUD frame & top telemetry rail -->
+  <g stroke="#4FC3F7" stroke-width="4" stroke-opacity="0.65">
+    <rect x="44" y="38" width="290" height="14" fill="#4FC3F7" fill-opacity="0.18"/>
+    <path d="M44 106V44H106M406 44H468V106M44 406V468H106M406 468H468V406" stroke-linecap="square"/>
+    <path d="M48 148V320M464 128V290" stroke-opacity="0.35"/>
+  </g>
+  <!-- Dense rough outer neural sphere halo (segmented dashed arcs + micro-shards) -->
+  <g stroke="#4FC3F7" stroke-linecap="round">
+    <circle cx="256" cy="256" r="196" stroke-width="5" stroke-dasharray="14 9 4 12 22 8 6 14" stroke-opacity="0.72"/>
+    <circle cx="256" cy="256" r="184" stroke-width="8" stroke-dasharray="6 11 18 7 3 9 12 10" stroke="#81D4FA" stroke-opacity="0.62"/>
+    <circle cx="256" cy="256" r="172" stroke-width="4" stroke-dasharray="28 14 8 10 16 12" stroke-opacity="0.58"/>
+    <circle cx="256" cy="256" r="158" stroke-width="3" stroke-dasharray="4 14 9 8 24 16" stroke="#E1F5FE" stroke-opacity="0.52"/>
+  </g>
+  <!-- Concentric rotating arc ribbons -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M128 256A128 128 0 0 1 298 135" stroke="#4FC3F7" stroke-width="10" stroke-opacity="0.62"/>
+    <path d="M380 286A128 128 0 0 1 184 362" stroke="#81D4FA" stroke-width="7" stroke-opacity="0.75"/>
+    <path d="M168 202A102 102 0 0 1 334 190" stroke="#E1F5FE" stroke-width="5" stroke-opacity="0.82"/>
+    <path d="M348 296A102 102 0 0 1 186 328" stroke="#4FC3F7" stroke-width="6" stroke-opacity="0.74"/>
+  </g>
+  <!-- Swirling central energy knot -->
+  <g transform="translate(256 256)" stroke="#E1F5FE" stroke-width="5" fill="none">
+    <ellipse rx="62" ry="26" transform="rotate(18)" stroke-opacity="0.92"/>
+    <ellipse rx="58" ry="24" transform="rotate(76)" stroke="#81D4FA" stroke-opacity="0.86"/>
+    <ellipse rx="64" ry="28" transform="rotate(134)" stroke-opacity="0.9"/>
+    <ellipse rx="46" ry="22" transform="rotate(-38)" stroke="#4FC3F7" stroke-opacity="0.82"/>
+  </g>
+  <!-- White-hot blooming core -->
+  <circle cx="256" cy="256" r="46" fill="url(#coreKnot)"/>
+  <!-- Bright outer sparks -->
+  <g fill="#E1F5FE">
+    <circle cx="118" cy="142" r="4.5"/><circle cx="388" cy="134" r="4"/>
+    <circle cx="424" cy="242" r="4.5"/><circle cx="372" cy="396" r="4"/>
+    <circle cx="134" cy="382" r="4.5"/><circle cx="88" cy="264" r="3.5"/>
+    <circle cx="212" cy="94" r="3.5"/><circle cx="310" cy="422" r="4"/>
+  </g>
 </svg>

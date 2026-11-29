@@ -1,6 +1,8 @@
 /**
- * SENTINEL Full-Stack Express Server (Port 3000).
- * Serves protected /api/* routes (Gemini + fallback providers + owner passcode auth)
+ * SENTINEL v2 Full-Stack Express Server (Port 3000).
+ * Serves protected /api/* routes (owner passcode auth, streaming chat with Gemini function calling,
+ * SSRF-protected free web research & page reader, Skills/Agents/Studio/Evolve AI helpers,
+ * encrypted custom OpenAI-compatible & video providers, and optional YouTube OAuth)
  * alongside the Vite SPA in development or built dist/ bundle in production.
  */
 import 'dotenv/config';
@@ -21,28 +23,95 @@ import {
   verifySignedSession,
 } from './server/auth.ts';
 import {
+  addCustomOpenAIProvider,
+  clearVideoProvider,
+  configureVideoProvider,
+  getVideoProviderStatus,
+  invokeExternalVideoProvider,
+  removeCustomOpenAIProvider,
+  setFallbackOrder,
+} from './server/ai/customProviders.ts';
+import {
   extractMemoriesFromTurn,
+  generateAgentDraft,
+  generateEvolveProposals,
+  generateFreeEmbedding,
+  generateSkillDraft,
+  generateStudioScript,
   getAvailableModels,
+  orchestrateMultiAgent,
   streamChatWithFallback,
+  suggestSkillFromPatterns,
+  summarizeConversationEpisodic,
+  summarizePublicPage,
+  type ChatImageInput,
 } from './server/ai/providerRouter.ts';
+import {
+  emitRuntimeEvent,
+  getRecentRuntimeEvents,
+  getRuntimeTelemetry,
+  installCrashRecoveryHooks,
+} from './server/core/eventBus.ts';
+import {
+  clearResponseCache,
+  getAllCircuitStates,
+  getResponseCacheStats,
+  resetCircuit,
+} from './server/core/runtimeResilience.ts';
+import {
+  createScheduledTask,
+  deleteScheduledTask,
+  getTickSecretStatus,
+  listScheduledTasks,
+  matchTriggerTasks,
+  processSchedulerTick,
+  rejectAwaitingTask,
+  runScheduledTaskNow,
+  toggleTaskPause,
+  verifyTickSecret,
+} from './server/core/taskScheduler.ts';
+import {
+  addWebhookTarget,
+  deleteWebhookTarget,
+  listWebhooks,
+  sendSignedWebhook,
+} from './server/core/webhooks.ts';
+import { readPublicWebpage } from './server/research/webResearch.ts';
+import {
+  createYouTubeAuthUrl,
+  disconnectYouTube,
+  getYouTubeStatus,
+  handleYouTubeCallback,
+  uploadVideoToYouTube,
+} from './server/youtube.ts';
 import { PHASE_FEATURE_FLAGS } from './shared/featureFlags.ts';
 import { inspectMemorySafety } from './shared/memoryGuard.ts';
 import { sanitizeMoodState } from './shared/mood.ts';
 import { buildSystemInstruction, type AssistantMode } from './shared/persona.ts';
+import {
+  DEFAULT_LIMIT_PROOF_CONFIG,
+  sanitizePolicyMap,
+  type LimitProofConfig,
+} from './shared/policy.ts';
+import { ALL_TOOL_NAMES, type NoteItem, type ReminderItem, type ToolName } from './shared/tools.ts';
+
+installCrashRecoveryHooks();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+const VALID_TOOL_SET = new Set<string>(ALL_TOOL_NAMES);
+const VALID_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
 async function startServer() {
   const app = express();
 
-  // Trust proxy for accurate rate-limit IP detection behind Cloud Run / Render / reverse proxies
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  // Strict security headers (iframe-compatible: intentionally omits X-Frame-Options)
+  // Strict security headers (iframe-compatible)
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -53,8 +122,11 @@ async function startServer() {
     next();
   });
 
-  // Strict request body size limit (64KB prevents oversized payload abuse)
-  app.use(express.json({ limit: '64kb' }));
+  // Larger JSON body ONLY for owner-approved YouTube upload (50mb) and Vision chat images (6mb)
+  app.use('/api/youtube/upload', express.json({ limit: '50mb' }));
+  app.use('/api/chat/stream', express.json({ limit: '6mb' }));
+  // Default strict 128KB request body size limit across all other API routes
+  app.use(express.json({ limit: '128kb' }));
 
   const authRateLimit = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -65,7 +137,7 @@ async function startServer() {
   const aiRateLimit = createRateLimiter({
     windowMs: 60 * 1000,
     maxRequests: 30,
-    message: 'Rate limit reached. Please pause a moment before sending another message.',
+    message: 'Rate limit reached. Please pause a moment before sending another request.',
   });
 
   // --- Public Auth Status & Session Routes ---
@@ -123,14 +195,77 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Protected Application API Routes ---
+  // --- Models, Custom Providers & Video Provider Routes (Steps 5c & 9) ---
   app.get('/api/models', requireOwnerSession, (_req, res) => {
     res.json({
       models: getAvailableModels(),
+      videoProvider: getVideoProviderStatus(),
       featureFlags: PHASE_FEATURE_FLAGS,
     });
   });
 
+  app.post('/api/providers', requireOwnerSession, async (req, res) => {
+    const { name, baseUrl, apiKey, model } = req.body ?? {};
+    const result = await addCustomOpenAIProvider({
+      name: typeof name === 'string' ? name : '',
+      baseUrl: typeof baseUrl === 'string' ? baseUrl : '',
+      apiKey: typeof apiKey === 'string' ? apiKey : '',
+      model: typeof model === 'string' ? model : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ models: getAvailableModels() });
+  });
+
+  app.delete('/api/providers/:id', requireOwnerSession, (req, res) => {
+    const id = String(req.params.id || '');
+    const removed = removeCustomOpenAIProvider(id);
+    if (!removed) {
+      res.status(404).json({ error: 'Custom provider not found.' });
+      return;
+    }
+    res.json({ models: getAvailableModels() });
+  });
+
+  app.put('/api/providers/order', requireOwnerSession, (req, res) => {
+    const order = Array.isArray(req.body?.order) ? req.body.order : [];
+    setFallbackOrder(order);
+    res.json({ models: getAvailableModels() });
+  });
+
+  app.post('/api/providers/video', requireOwnerSession, async (req, res) => {
+    const { name, baseUrl, apiKey, model } = req.body ?? {};
+    const result = await configureVideoProvider({
+      name: typeof name === 'string' ? name : '',
+      baseUrl: typeof baseUrl === 'string' ? baseUrl : '',
+      apiKey: typeof apiKey === 'string' ? apiKey : '',
+      model: typeof model === 'string' ? model : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ videoProvider: result.status });
+  });
+
+  app.delete('/api/providers/video', requireOwnerSession, (_req, res) => {
+    clearVideoProvider();
+    res.json({ videoProvider: getVideoProviderStatus() });
+  });
+
+  app.post('/api/studio/video-provider/generate', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt || prompt.length > 1000) {
+      res.status(400).json({ error: 'Prompt must be between 1 and 1,000 characters.' });
+      return;
+    }
+    const result = await invokeExternalVideoProvider(prompt);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // --- Streaming Chat with Function Calling, Skills & Custom Agents ---
   app.post('/api/chat/stream', requireOwnerSession, aiRateLimit, async (req, res) => {
     const body = req.body ?? {};
     const message = typeof body.message === 'string' ? body.message.trim() : '';
@@ -140,7 +275,7 @@ async function startServer() {
     }
 
     const preferredModel =
-      typeof body.model === 'string' && body.model.length <= 100
+      typeof body.model === 'string' && body.model.length <= 140
         ? body.model.trim()
         : 'gemini-4-hydrogen';
 
@@ -195,7 +330,121 @@ async function startServer() {
         category: m.category.slice(0, 32),
       }));
 
-    const systemInstruction = buildSystemInstruction(persona, safeMemories, mood);
+    const rawSkills: unknown[] = Array.isArray(body.activeSkills) ? body.activeSkills : [];
+    const matchedSkills = rawSkills
+      .slice(0, 3)
+      .filter(
+        (s: unknown): s is { name: string; instructions: string } =>
+          Boolean(s) &&
+          typeof s === 'object' &&
+          typeof (s as { name?: string }).name === 'string' &&
+          typeof (s as { instructions?: string }).instructions === 'string'
+      )
+      .map((s) => ({
+        name: s.name.slice(0, 80),
+        instructions: s.instructions.slice(0, 2000),
+      }));
+
+    const rawAgent = body.activeAgent;
+    const activeAgent =
+      rawAgent && typeof rawAgent === 'object' && typeof rawAgent.name === 'string' && typeof rawAgent.personality === 'string'
+        ? {
+            name: String(rawAgent.name).slice(0, 60),
+            personality: String(rawAgent.personality).slice(0, 2500),
+            rules: typeof rawAgent.rules === 'string' ? rawAgent.rules.slice(0, 2000) : '',
+          }
+        : null;
+
+    const allowedToolsBase: ToolName[] = Array.isArray(body.allowedTools)
+      ? (body.allowedTools as unknown[]).filter(
+          (t): t is ToolName => typeof t === 'string' && VALID_TOOL_SET.has(t)
+        )
+      : [...ALL_TOOL_NAMES];
+
+    // Wave C Policy Engine: remove any tools explicitly set to 'deny'
+    const policy = sanitizePolicyMap(body.policy);
+    const allowedTools = allowedToolsBase.filter((tool) => policy[tool] !== 'deny');
+
+    // Wave C Vision: validate optional uploaded image (PNG/JPEG/WebP, <= 4MB base64)
+    let imageInput: ChatImageInput | null = null;
+    if (
+      policy.vision_upload !== 'deny' &&
+      body.image &&
+      typeof body.image === 'object' &&
+      typeof body.image.mimeType === 'string' &&
+      VALID_IMAGE_MIMES.has(body.image.mimeType) &&
+      typeof body.image.base64 === 'string' &&
+      body.image.base64.length > 0 &&
+      body.image.base64.length <= 5_500_000
+    ) {
+      imageInput = {
+        mimeType: body.image.mimeType as ChatImageInput['mimeType'],
+        base64: body.image.base64,
+      };
+    }
+
+    // Wave B RAG: validated Knowledge Base snippets
+    const rawKb: unknown[] = Array.isArray(body.knowledgeSnippets) ? body.knowledgeSnippets : [];
+    const knowledgeSnippets = rawKb
+      .slice(0, 5)
+      .filter(
+        (k: unknown): k is { title: string; snippet: string; source?: string } =>
+          Boolean(k) &&
+          typeof k === 'object' &&
+          typeof (k as { title?: string }).title === 'string' &&
+          typeof (k as { snippet?: string }).snippet === 'string'
+      )
+      .map((k) => ({
+        title: k.title.slice(0, 100),
+        snippet: k.snippet.slice(0, 650),
+        source: typeof k.source === 'string' ? k.source.slice(0, 120) : undefined,
+      }));
+
+    // Wave C Limit-Proof Mode configuration
+    const lpRaw = body.limitProof && typeof body.limitProof === 'object' ? body.limitProof : {};
+    const limitProof: LimitProofConfig = {
+      enabled: typeof lpRaw.enabled === 'boolean' ? lpRaw.enabled : DEFAULT_LIMIT_PROOF_CONFIG.enabled,
+      responseCacheEnabled:
+        typeof lpRaw.responseCacheEnabled === 'boolean'
+          ? lpRaw.responseCacheEnabled
+          : DEFAULT_LIMIT_PROOF_CONFIG.responseCacheEnabled,
+      autoContextTrim:
+        typeof lpRaw.autoContextTrim === 'boolean'
+          ? lpRaw.autoContextTrim
+          : DEFAULT_LIMIT_PROOF_CONFIG.autoContextTrim,
+      lightModelForSimpleQueries:
+        typeof lpRaw.lightModelForSimpleQueries === 'boolean'
+          ? lpRaw.lightModelForSimpleQueries
+          : DEFAULT_LIMIT_PROOF_CONFIG.lightModelForSimpleQueries,
+      localBrainFallback:
+        typeof lpRaw.localBrainFallback === 'boolean'
+          ? lpRaw.localBrainFallback
+          : DEFAULT_LIMIT_PROOF_CONFIG.localBrainFallback,
+    };
+
+    const notes: NoteItem[] = Array.isArray(body.notes)
+      ? (body.notes as unknown[])
+          .slice(0, 30)
+          .filter((n): n is NoteItem => Boolean(n) && typeof n === 'object' && typeof (n as NoteItem).id === 'string')
+      : [];
+
+    const reminders: ReminderItem[] = Array.isArray(body.reminders)
+      ? (body.reminders as unknown[])
+          .slice(0, 30)
+          .filter((r): r is ReminderItem => Boolean(r) && typeof r === 'object' && typeof (r as ReminderItem).id === 'string')
+      : [];
+
+    // Wave A: Match any keyword trigger tasks non-blockingly
+    const triggeredTasks = matchTriggerTasks(message);
+
+    const systemInstruction = buildSystemInstruction(
+      persona,
+      safeMemories,
+      mood,
+      matchedSkills,
+      activeAgent,
+      knowledgeSnippets
+    );
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -221,6 +470,19 @@ async function startServer() {
         systemInstruction,
         history,
         userMessage: message,
+        image: imageInput,
+        notes,
+        reminders,
+        memories: safeMemories,
+        knowledgeSnippets,
+        allowedTools,
+        limitProof,
+        cacheMeta: {
+          mode: persona.mode,
+          personaEnabled: persona.enabled,
+          agentName: activeAgent?.name ?? null,
+          skillsKey: matchedSkills.map((s) => s.name).sort().join(','),
+        },
         signal: abortController.signal,
       })) {
         if (event.type === 'meta') {
@@ -229,6 +491,28 @@ async function startServer() {
             modelLabel: event.modelLabel,
             provider: event.provider,
             fallbackFrom: event.fallbackFrom,
+            cachedReply: event.cachedReply,
+            localFallback: event.localFallback,
+            skillsUsed: matchedSkills.map((s) => s.name),
+            triggeredTaskTitles: triggeredTasks.map((t) => t.title),
+          });
+        } else if (event.type === 'plan') {
+          writeEvent('plan', { steps: event.steps });
+        } else if (event.type === 'tool_call') {
+          writeEvent('tool_call', {
+            id: event.id,
+            name: event.name,
+            args: event.args,
+          });
+        } else if (event.type === 'tool_result') {
+          writeEvent('tool_result', {
+            id: event.id,
+            name: event.name,
+            ok: event.ok,
+            summary: event.summary,
+            sources: event.sources,
+            stateMutation: event.stateMutation,
+            proposedAction: event.proposedAction,
           });
         } else if (event.type === 'chunk' && event.text) {
           writeEvent('chunk', { text: event.text });
@@ -246,6 +530,7 @@ async function startServer() {
     }
   });
 
+  // --- Memory Extraction ---
   app.post('/api/memories/extract', requireOwnerSession, aiRateLimit, async (req, res) => {
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message || message.length > 4000) {
@@ -253,7 +538,6 @@ async function startServer() {
       return;
     }
 
-    // Immediate sensitive-data guard before even sending to extractor
     const inputGuard = inspectMemorySafety(message);
     if (!inputGuard.allowed) {
       res.json({
@@ -281,11 +565,438 @@ async function startServer() {
     });
   });
 
-  // Explicit 501 gate for Phase 2 until enabled
-  app.all('/api/research/*', requireOwnerSession, (_req, res) => {
-    res.status(501).json({
-      error: 'Phase 2 Web Research is currently OFF by default. It will be activated in Phase 2.',
+  // --- Step 8: Public Page Reader (SSRF Protected) ---
+  app.post('/api/research/read-page', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!url || url.length > 1000) {
+      res.status(400).json({ error: 'Please paste a valid public http:// or https:// URL.' });
+      return;
+    }
+
+    const page = await readPublicWebpage(url);
+    if (!page.ok) {
+      res.status(400).json({ error: page.error || 'Could not read that webpage.' });
+      return;
+    }
+
+    try {
+      const summaryData = await summarizePublicPage(page.url, page.title, page.text);
+      res.json({
+        url: page.url,
+        title: page.title,
+        summary: summaryData.summary,
+        keyPoints: summaryData.keyPoints,
+        excerpt: page.text.slice(0, 1400),
+      });
+    } catch {
+      // Offline / quota fallback: return clean excerpt directly
+      res.json({
+        url: page.url,
+        title: page.title,
+        summary: 'Page loaded cleanly. Showing the readable text excerpt below.',
+        keyPoints: [],
+        excerpt: page.text.slice(0, 2000),
+      });
+    }
+  });
+
+  // --- Step 3: Skill Generator ---
+  app.post('/api/skills/generate', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    if (!description || description.length > 1500) {
+      res.status(400).json({ error: 'Describe the skill in 5 to 1,500 characters.' });
+      return;
+    }
+    try {
+      const draft = await generateSkillDraft(description);
+      res.json({ draft });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Could not draft skill.' });
+    }
+  });
+
+  // --- Step 4: Agent Forge Generator ---
+  app.post('/api/agents/generate', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    if (!description || description.length > 1500) {
+      res.status(400).json({ error: 'Describe the assistant in 5 to 1,500 characters.' });
+      return;
+    }
+    const availableSkills = Array.isArray(req.body?.availableSkills)
+      ? (req.body.availableSkills as unknown[])
+          .slice(0, 20)
+          .filter(
+            (s): s is { id: string; name: string } =>
+              Boolean(s) &&
+              typeof s === 'object' &&
+              typeof (s as { id?: string }).id === 'string' &&
+              typeof (s as { name?: string }).name === 'string'
+          )
+      : [];
+    try {
+      const draft = await generateAgentDraft(description, availableSkills);
+      res.json({ draft });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Could not forge agent.' });
+    }
+  });
+
+  // --- Step 5a: Creator Studio Script Generator ---
+  app.post('/api/studio/script', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
+    const platform = typeof req.body?.platform === 'string' ? req.body.platform.trim() : 'YouTube Shorts';
+    const durationSec = Number(req.body?.durationSec) || 60;
+    const tone = typeof req.body?.tone === 'string' ? req.body.tone.trim() : 'Energetic and clear';
+    if (!topic || topic.length > 800) {
+      res.status(400).json({ error: 'Enter a topic between 1 and 800 characters.' });
+      return;
+    }
+    try {
+      const result = await generateStudioScript({ topic, platform, durationSec, tone });
+      res.json({ script: result });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Could not generate script.' });
+    }
+  });
+
+  // --- Step 10: Evolve Self-Improvement Suggestions ---
+  app.post('/api/evolve/suggest', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const focus = typeof req.body?.focus === 'string' ? req.body.focus.trim().slice(0, 300) : '';
+    try {
+      const proposals = await generateEvolveProposals(focus);
+      res.json({ proposals });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Could not generate suggestions.' });
+    }
+  });
+
+  // --- Step 6: Optional Official YouTube OAuth Routes ---
+  app.get('/api/youtube/status', requireOwnerSession, (_req, res) => {
+    res.json(getYouTubeStatus());
+  });
+
+  app.get('/api/youtube/auth-url', requireOwnerSession, (_req, res) => {
+    const result = createYouTubeAuthUrl();
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ url: result.url });
+  });
+
+  app.get(['/api/youtube/callback', '/api/youtube/callback/'], async (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const result = code && state ? await handleYouTubeCallback(code, state) : { ok: false, error: 'Missing code or state.' };
+
+    const safeMessage = result.ok
+      ? 'YouTube connected! You can close this window.'
+      : result.error || 'Could not complete YouTube OAuth.';
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html>
+  <body style="background:#05080F;color:#E1F5FE;font-family:system-ui,sans-serif;padding:24px;text-align:center;">
+    <p>${safeMessage.replace(/[<>&"]/g, '')}</p>
+    <script>
+      if (window.opener) {
+        window.opener.postMessage({ type: 'YOUTUBE_OAUTH_RESULT', ok: ${result.ok ? 'true' : 'false'} }, '*');
+        setTimeout(() => window.close(), 600);
+      }
+    </script>
+  </body>
+</html>`);
+  });
+
+  app.post('/api/youtube/disconnect', requireOwnerSession, (_req, res) => {
+    disconnectYouTube();
+    res.json(getYouTubeStatus());
+  });
+
+  app.post('/api/youtube/upload', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const { title, description, tags, privacyStatus, videoBase64, mimeType, approved } = req.body ?? {};
+    if (approved !== true) {
+      res.status(403).json({ error: 'Explicit user approval is required before uploading to YouTube.' });
+      return;
+    }
+    if (typeof videoBase64 !== 'string' || !videoBase64) {
+      res.status(400).json({ error: 'No video file data provided.' });
+      return;
+    }
+    const privacy =
+      privacyStatus === 'public' || privacyStatus === 'unlisted' || privacyStatus === 'private'
+        ? privacyStatus
+        : 'private';
+
+    const result = await uploadVideoToYouTube({
+      title: typeof title === 'string' ? title : 'SENTINEL Video',
+      description: typeof description === 'string' ? description : '',
+      tags: Array.isArray(tags) ? tags.filter((t: unknown): t is string => typeof t === 'string') : [],
+      privacyStatus: privacy,
+      videoBase64,
+      mimeType: typeof mimeType === 'string' ? mimeType : 'video/webm',
     });
+
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // --- WAVE A: External Wakeup (/api/tick) & Task Queue / Scheduler Routes ---
+  const handleTickRoute = (req: express.Request, res: express.Response) => {
+    const headerSecret =
+      typeof req.headers['x-tick-secret'] === 'string' ? req.headers['x-tick-secret'].trim() : '';
+    const querySecret = typeof req.query.secret === 'string' ? req.query.secret.trim() : '';
+    const bearer = extractBearerToken(req);
+
+    const isOwner = Boolean(verifySignedSession(bearer));
+    const isValidTick = verifyTickSecret(headerSecret || querySecret);
+
+    if (!isOwner && !isValidTick) {
+      res.status(401).json({
+        error: 'Unauthorized tick. Provide owner session Bearer token or valid X-Tick-Secret header.',
+      });
+      return;
+    }
+
+    const result = processSchedulerTick();
+    res.json({ ok: true, ...result });
+  };
+
+  app.post('/api/tick', aiRateLimit, handleTickRoute);
+  app.get('/api/tick', aiRateLimit, handleTickRoute);
+
+  app.get('/api/tasks', requireOwnerSession, (_req, res) => {
+    res.json({
+      tasks: listScheduledTasks(),
+      tick: getTickSecretStatus(),
+    });
+  });
+
+  app.post('/api/tasks', requireOwnerSession, (req, res) => {
+    const body = req.body ?? {};
+    const created = createScheduledTask({
+      title: typeof body.title === 'string' ? body.title : '',
+      instruction: typeof body.instruction === 'string' ? body.instruction : '',
+      scheduleType: body.scheduleType,
+      delayMinutes: body.delayMinutes,
+      intervalMinutes: body.intervalMinutes,
+      triggerPattern: typeof body.triggerPattern === 'string' ? body.triggerPattern : '',
+      requiresApproval: Boolean(body.requiresApproval),
+    });
+    if (!created.ok) {
+      res.status(400).json({ error: created.error });
+      return;
+    }
+    res.status(201).json({ task: created.task, tasks: listScheduledTasks() });
+  });
+
+  app.post('/api/tasks/:id/run', requireOwnerSession, (req, res) => {
+    const task = runScheduledTaskNow(String(req.params.id || ''), false);
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task, tasks: listScheduledTasks() });
+  });
+
+  app.post('/api/tasks/:id/approve', requireOwnerSession, (req, res) => {
+    const task = runScheduledTaskNow(String(req.params.id || ''), true);
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task, tasks: listScheduledTasks() });
+  });
+
+  app.post('/api/tasks/:id/reject', requireOwnerSession, (req, res) => {
+    const task = rejectAwaitingTask(String(req.params.id || ''));
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task, tasks: listScheduledTasks() });
+  });
+
+  app.post('/api/tasks/:id/toggle', requireOwnerSession, (req, res) => {
+    const task = toggleTaskPause(String(req.params.id || ''));
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task, tasks: listScheduledTasks() });
+  });
+
+  app.delete('/api/tasks/:id', requireOwnerSession, (req, res) => {
+    const removed = deleteScheduledTask(String(req.params.id || ''));
+    if (!removed) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ tasks: listScheduledTasks() });
+  });
+
+  // --- WAVE B: Free Embeddings & Episodic Chat Summary ---
+  app.post('/api/embeddings', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for embedding.' });
+      return;
+    }
+    const embedding = await generateFreeEmbedding(text);
+    res.json({
+      embedding,
+      fallback: embedding ? 'gemini' : 'bm25',
+    });
+  });
+
+  app.post('/api/memories/summarize-chat', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title : 'Conversation';
+    const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript : '';
+    if (!transcript.trim()) {
+      res.status(400).json({ error: 'Transcript is empty.' });
+      return;
+    }
+    const result = await summarizeConversationEpisodic(title, transcript);
+    res.json(result);
+  });
+
+  // --- WAVE C: Multi-Agent Supervisor & Skill Suggestions ---
+  app.post('/api/agents/orchestrate', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const body = req.body ?? {};
+    const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+    if (!goal || goal.length > 1500) {
+      res.status(400).json({ error: 'Goal must be between 1 and 1,500 characters.' });
+      return;
+    }
+
+    const rawAgents: unknown[] = Array.isArray(body.agents) ? body.agents : [];
+    const agents = rawAgents
+      .slice(0, 3)
+      .filter(
+        (a): a is { name: string; tagline: string; personality: string; rules: string } =>
+          Boolean(a) && typeof a === 'object' && typeof (a as { name?: string }).name === 'string'
+      )
+      .map((a) => ({
+        name: String(a.name).slice(0, 60),
+        tagline: typeof a.tagline === 'string' ? a.tagline.slice(0, 120) : '',
+        personality: typeof a.personality === 'string' ? a.personality.slice(0, 500) : '',
+        rules: typeof a.rules === 'string' ? a.rules.slice(0, 400) : '',
+      }));
+
+    const personaInput = body.persona ?? {};
+    const mode: AssistantMode =
+      personaInput.mode === 'jarvis' || personaInput.mode === 'ultron' || personaInput.mode === 'mix'
+        ? personaInput.mode
+        : 'mix';
+    const sentinelSystemInstruction = buildSystemInstruction(
+      {
+        enabled: typeof personaInput.enabled === 'boolean' ? personaInput.enabled : true,
+        mode,
+        name: typeof personaInput.name === 'string' ? personaInput.name.slice(0, 60) : 'SENTINEL',
+        systemPrompt:
+          typeof personaInput.systemPrompt === 'string'
+            ? personaInput.systemPrompt.slice(0, 3000)
+            : '',
+      },
+      []
+    );
+
+    try {
+      const report = await orchestrateMultiAgent({ goal, agents, sentinelSystemInstruction });
+      emitRuntimeEvent('chat', `Multi-Agent Supervisor completed (${report.delegations.length} delegations, depth=${report.depthUsed}).`);
+      res.json({ report });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Multi-agent orchestration failed.' });
+    }
+  });
+
+  app.post('/api/skills/suggest', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const recentMessages = Array.isArray(req.body?.recentMessages)
+      ? (req.body.recentMessages as unknown[])
+          .filter((m): m is string => typeof m === 'string')
+          .slice(0, 15)
+      : [];
+    const existingSkills = Array.isArray(req.body?.existingSkills)
+      ? (req.body.existingSkills as unknown[])
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, 30)
+      : [];
+    try {
+      const suggestion = await suggestSkillFromPatterns(recentMessages, existingSkills);
+      res.json({ suggestion });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Could not analyze patterns.' });
+    }
+  });
+
+  // --- WAVE D: Signed Outbound Webhooks & System Health / Monitoring ---
+  app.get('/api/webhooks', requireOwnerSession, (_req, res) => {
+    res.json({ webhooks: listWebhooks() });
+  });
+
+  app.post('/api/webhooks', requireOwnerSession, async (req, res) => {
+    const { name, url, secret } = req.body ?? {};
+    const result = await addWebhookTarget({
+      name: typeof name === 'string' ? name : '',
+      url: typeof url === 'string' ? url : '',
+      secret: typeof secret === 'string' ? secret : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ webhooks: result.webhooks });
+  });
+
+  app.delete('/api/webhooks/:id', requireOwnerSession, (req, res) => {
+    const removed = deleteWebhookTarget(String(req.params.id || ''));
+    if (!removed) {
+      res.status(404).json({ error: 'Webhook not found.' });
+      return;
+    }
+    res.json({ webhooks: listWebhooks() });
+  });
+
+  app.post('/api/webhooks/:id/send', requireOwnerSession, aiRateLimit, async (req, res) => {
+    if (req.body?.approved !== true) {
+      res.status(403).json({ error: 'Explicit user approval is required before sending any outbound webhook.' });
+      return;
+    }
+    const eventName = typeof req.body?.event === 'string' ? req.body.event : 'sentinel.manual_ping';
+    const payloadData =
+      req.body?.data && typeof req.body.data === 'object'
+        ? (req.body.data as Record<string, unknown>)
+        : { message: 'Approved ping from SENTINEL' };
+    const result = await sendSignedWebhook(String(req.params.id || ''), eventName, payloadData);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/system/health', requireOwnerSession, (_req, res) => {
+    res.json({
+      telemetry: getRuntimeTelemetry(),
+      cache: getResponseCacheStats(),
+      circuits: getAllCircuitStates(),
+      tick: getTickSecretStatus(),
+      events: getRecentRuntimeEvents(40),
+    });
+  });
+
+  app.post('/api/system/cache/clear', requireOwnerSession, (_req, res) => {
+    clearResponseCache();
+    emitRuntimeEvent('system', 'Owner cleared server LRU response cache.');
+    res.json({ ok: true, cache: getResponseCacheStats() });
+  });
+
+  app.post('/api/system/circuits/reset', requireOwnerSession, (req, res) => {
+    const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId : '';
+    if (providerId) {
+      resetCircuit(providerId);
+    } else {
+      for (const c of getAllCircuitStates()) {
+        resetCircuit(c.providerId);
+      }
+    }
+    emitRuntimeEvent('system', 'Owner reset circuit breakers.');
+    res.json({ ok: true, circuits: getAllCircuitStates() });
   });
 
   // Catch-all for unknown /api routes
@@ -310,7 +1021,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SENTINEL server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'dev'})`);
+    console.log(`SENTINEL v2 server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'dev'})`);
   });
 }
 

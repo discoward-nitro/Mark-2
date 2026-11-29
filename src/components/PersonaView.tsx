@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+import { History, RotateCcw, Save } from 'lucide-react';
 import type { MoodState } from '../../shared/mood';
 import {
   DEFAULT_SENTINEL_PERSONA_PROMPT,
@@ -7,13 +7,15 @@ import {
   type AssistantMode,
   type PersonaConfig,
 } from '../../shared/persona';
+import type { PromptVersion } from '../../shared/policy';
+import { CoreLogo } from './CoreLogo';
 import { ModeSwitcher } from './ModeSwitcher';
 import { MoodReadout } from './MoodReadout';
-import { SentinelAvatar } from './SentinelAvatar';
 
 interface PersonaViewProps {
   persona: PersonaConfig;
   mood: MoodState;
+  promptVersions: PromptVersion[];
   onSavePersona: (next: PersonaConfig) => Promise<void> | void;
   onResetMood: () => Promise<void> | void;
 }
@@ -21,6 +23,7 @@ interface PersonaViewProps {
 export const PersonaView: React.FC<PersonaViewProps> = ({
   persona,
   mood,
+  promptVersions,
   onSavePersona,
   onResetMood,
 }) => {
@@ -75,9 +78,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
     <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 sm:py-8">
       <form onSubmit={handleSave} className="max-w-3xl mx-auto space-y-6 pb-8">
         <div className="flex items-center gap-4">
-          <div className="p-0.5 rounded-full border border-[var(--hud-border-strong)] shadow-[0_0_16px_var(--hud-accent-glow)]">
-            <SentinelAvatar size="md" className="w-14 h-14" />
-          </div>
+          <CoreLogo mode={mode} state="idle" size={56} stressCalm={mood.stressSupportActive} />
           <div className="space-y-0.5">
             <h1 className="text-2xl font-bold text-white">Personality &amp; Mood</h1>
             <p className="text-sm text-slate-400">
@@ -91,7 +92,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
           <div className="space-y-0.5">
             <h2 className="text-sm font-semibold text-white">Style mode</h2>
             <p className="text-xs text-slate-400">
-              Style only—never alters permissions, memory protection, or kindness when you are stressed.
+              Style only—never alters permissions, approvals, memory protection, or kindness when you are stressed.
             </p>
           </div>
           <ModeSwitcher mode={mode} onChange={(next) => void handleModeQuickChange(next)} />
@@ -177,7 +178,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
               className="min-h-[44px] px-4 rounded-xl border border-white/12 bg-white/5 hover:bg-white/10 text-sm font-medium text-slate-200 flex items-center gap-2 whitespace-nowrap transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Reset default</span>
+              <span>Reset to default</span>
             </button>
 
             <button
@@ -192,14 +193,54 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
           {savedNotice && <p className="text-xs text-slate-300">{savedNotice}</p>}
         </div>
 
+        {/* Prompt Version History (Wave C) */}
+        {promptVersions.length > 0 && (
+          <div className="hud-glass rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 hud-accent-text" />
+              <h2 className="text-sm font-semibold text-white">
+                Saved prompt versions ({promptVersions.length})
+              </h2>
+            </div>
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {promptVersions.map((ver) => (
+                <div
+                  key={ver.id}
+                  className="rounded-xl bg-black/40 border border-white/10 p-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">{ver.label}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {new Date(ver.createdAt).toLocaleString()} · {ver.systemPrompt.slice(0, 70)}...
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSystemPrompt(ver.systemPrompt);
+                      void onSavePersona({ ...persona, systemPrompt: ver.systemPrompt });
+                      setSavedNotice(`Restored prompt version "${ver.label}".`);
+                      setTimeout(() => setSavedNotice(null), 3000);
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg border border-sky-400/35 bg-sky-500/15 text-xs font-medium text-sky-200 shrink-0"
+                  >
+                    Restore
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Built-in Safety Boundaries */}
         <div className="hud-glass rounded-2xl p-4 sm:p-5 space-y-2">
-          <h2 className="text-sm font-semibold text-white">Immutable safety boundaries</h2>
+          <h2 className="text-sm font-semibold text-white">Kind Mode &amp; immutable safety rules</h2>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Whether in JARVIS, MIX, or ULTRON mode, attitude stays strictly theatrical words only:
-            no real threats, no guilt-tripping, no isolating you from friends or apps, and SENTINEL
-            immediately drops the act and speaks calmly and kindly whenever you are stressed or
-            dealing with a serious topic.
+            Persona applies to every final answer (including after tools, skills, and agents). Attitude
+            stays strictly theatrical words only: no real threats, no guilt-tripping, and never
+            discouraging friends, family, or other apps. For ordinary tiredness or a bad day, SENTINEL
+            stays in character but gentler. Kind Mode (plain, warm, calm, zero drama) activates only for
+            real distress, crisis, panic, grief, or health/safety emergencies.
           </p>
         </div>
       </form>

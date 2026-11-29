@@ -1,7 +1,7 @@
 /**
- * Feature Flags & Safety Gates for SENTINEL.
- * Risky capabilities and future phases are OFF by default and require
- * explicit opt-in once built and verified.
+ * Feature Flags & Safety Gates for SENTINEL v2.
+ * High-risk capabilities (browser automation, self-upgrade, autonomous execution)
+ * stay OFF by default and cannot be toggled by persona, mode, mood, skills, or agents.
  */
 
 export interface FeatureFlagInfo {
@@ -16,66 +16,66 @@ export interface FeatureFlagInfo {
 export const PHASE_FEATURE_FLAGS: Record<string, FeatureFlagInfo> = {
   chatAndMemory: {
     id: 'chatAndMemory',
-    label: 'Chat, Persona & Memory Vault',
-    phase: 'Phase 1',
+    label: 'Chat, Persona, Mood & Memory Vault',
+    phase: 'Core',
     enabled: true,
     riskLevel: 'standard',
-    description: 'Streaming chat, editable persona, voice input/output, and private memory.',
+    description: 'Streaming HUD chat, JARVIS/MIX/ULTRON modes, simulated mood, voice, and secret-guarded memory.',
   },
-  webResearch: {
-    id: 'webResearch',
-    label: 'Web Research & Source Summarizer',
-    phase: 'Phase 2',
-    enabled: false,
+  toolsAndResearch: {
+    id: 'toolsAndResearch',
+    label: 'Function Tools & Public Web Research',
+    phase: 'Active',
+    enabled: true,
     riskLevel: 'standard',
-    description: 'Search, fetch public pages with SSRF guard, compare sources, and cite links.',
+    description: 'Calculator, date/time, notes, reminders, and free public web/Wikipedia search with private-IP blocking.',
   },
-  plannerApprovals: {
-    id: 'plannerApprovals',
-    label: 'Task Planner & Approval Gate',
-    phase: 'Phase 3',
-    enabled: false,
-    riskLevel: 'high',
-    description: 'Multi-step goal plans with mandatory Approve/Reject cards and immutable audit log.',
-  },
-  androidCompanionBridge: {
-    id: 'androidCompanionBridge',
-    label: 'Android Companion Bridge',
-    phase: 'Phase 4',
-    enabled: false,
-    riskLevel: 'high',
-    description: 'One-time code pairing with allowlisted Android intents and on-device confirmations.',
+  skillsAndAgents: {
+    id: 'skillsAndAgents',
+    label: 'Skills & Agent Forge',
+    phase: 'Active',
+    enabled: true,
+    riskLevel: 'standard',
+    description: 'Reusable markdown skills and custom user-forged assistants bounded by SENTINEL safety rules.',
   },
   creatorStudio: {
     id: 'creatorStudio',
-    label: 'Creator Studio (Official OAuth APIs)',
-    phase: 'Phase 5',
-    enabled: false,
-    riskLevel: 'high',
-    description: 'Draft scripts and captions; upload via official OAuth APIs only after approval.',
+    label: 'Creator Studio & Publish Assistant',
+    phase: 'Active',
+    enabled: true,
+    riskLevel: 'standard',
+    description: 'Script lab, offline in-browser Canvas video maker, Web Share handoff, and approval-gated YouTube OAuth.',
+  },
+  phoneActionsBridge: {
+    id: 'phoneActionsBridge',
+    label: 'Android Phone Actions (Approve-Only)',
+    phase: 'Active',
+    enabled: true,
+    riskLevel: 'standard',
+    description: 'Allowlisted Android bridge proposals via mandatory Approve/Reject cards logged in Activity.',
   },
   browserAutomation: {
     id: 'browserAutomation',
-    label: 'Browser Automation',
+    label: 'Browser Automation / Auto-Clicking',
     phase: 'Locked',
     enabled: false,
     riskLevel: 'high',
-    description: 'Disabled by default for safety. Requires explicit owner switch when implemented.',
+    description: 'OFF by default. SENTINEL never taps, clicks, or types inside other apps or websites automatically.',
   },
   selfUpgrade: {
     id: 'selfUpgrade',
-    label: 'Self-Upgrade Pull Requests',
-    phase: 'Phase 6',
-    enabled: false,
-    riskLevel: 'high',
-    description: 'Propose tested diffs/PRs only. No unsupervised self-modification ever.',
-  },
-  autonomousExecution: {
-    id: 'autonomousExecution',
-    label: 'Autonomous Execution',
+    label: 'Automatic Self-Modification',
     phase: 'Locked',
     enabled: false,
     riskLevel: 'high',
-    description: 'Off by default. External actions always require explicit human approval.',
+    description: 'OFF by default. Evolve tab only suggests copyable AI Studio prompts—nothing changes automatically.',
+  },
+  autonomousExecution: {
+    id: 'autonomousExecution',
+    label: 'Autonomous Background Execution',
+    phase: 'Locked',
+    enabled: false,
+    riskLevel: 'high',
+    description: 'OFF by default. SENTINEL and forged agents act only when you message them and approve external actions.',
   },
 };

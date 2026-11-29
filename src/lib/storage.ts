@@ -1,7 +1,7 @@
 /**
- * Hybrid Storage Engine (LocalStorage offline-first + Firebase Firestore free tier sync).
- * Persists memories, conversations, persona/mode/voice settings, and simulated mood state.
- * Also provides relevant memory ranking and validated JSON export/import.
+ * Hybrid Storage Engine v2 (LocalStorage offline-first + Firebase Firestore free tier sync).
+ * Persists memories, conversations, persona/mode/voice settings, simulated mood,
+ * notes, reminders, skills (with 5 pre-installed), custom agents, and immutable activity log.
  */
 import {
   collection,
@@ -17,6 +17,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import type { ActivityLogEntry } from '../../shared/activityLog';
+import { sanitizeAgent, type CustomAgent } from '../../shared/agents';
+import {
+  DEFAULT_MEMORY_RETENTION,
+  type EpisodicSummary,
+  type KnowledgeDoc,
+  type KnowledgeGraphEdge,
+  type MemoryRetentionConfig,
+} from '../../shared/memoryEngine';
 import { inspectMemorySafety } from '../../shared/memoryGuard';
 import {
   createDefaultMoodState,
@@ -37,6 +46,20 @@ import type {
   MemoryItem,
   MemorySource,
 } from '../../shared/phases';
+import {
+  createDefaultPolicyMap,
+  DEFAULT_ANDROID_OPT_IN,
+  DEFAULT_LIMIT_PROOF_CONFIG,
+  sanitizePolicyMap,
+  type AndroidAssistantOptIn,
+  type LimitProofConfig,
+  type PolicyMap,
+  type PromptVersion,
+  type ReplyEvaluation,
+  type SystemSnapshot,
+} from '../../shared/policy';
+import { createPreinstalledSkills, sanitizeSkill, type Skill } from '../../shared/skills';
+import type { NoteItem, ReminderItem } from '../../shared/tools';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 const STORAGE_KEYS = {
@@ -44,6 +67,21 @@ const STORAGE_KEYS = {
   conversations: 'sentinel_conversations_v1',
   persona: 'sentinel_persona_v1',
   mood: 'sentinel_mood_v1',
+  notes: 'sentinel_notes_v2',
+  reminders: 'sentinel_reminders_v2',
+  skills: 'sentinel_skills_v2',
+  agents: 'sentinel_agents_v2',
+  activityLog: 'sentinel_activity_log_v2',
+  knowledgeDocs: 'sentinel_kb_docs_v3',
+  knowledgeGraph: 'sentinel_kb_graph_v3',
+  episodicSummaries: 'sentinel_episodic_v3',
+  memoryRetention: 'sentinel_mem_retention_v3',
+  policyMap: 'sentinel_policy_map_v3',
+  limitProof: 'sentinel_limit_proof_v3',
+  evaluations: 'sentinel_evaluations_v3',
+  promptVersions: 'sentinel_prompt_versions_v3',
+  snapshots: 'sentinel_snapshots_v3',
+  androidOptIn: 'sentinel_android_optin_v3',
 } as const;
 
 export function makeSafeId(prefix: string): string {
@@ -109,7 +147,7 @@ function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): Pe
     autoMemory: memoryAutoSave === 'auto',
     preferredModel:
       typeof parsed.preferredModel === 'string' && parsed.preferredModel.trim()
-        ? parsed.preferredModel.slice(0, 80)
+        ? parsed.preferredModel.slice(0, 140)
         : DEFAULT_PERSONA_CONFIG.preferredModel,
   };
 }
@@ -130,7 +168,7 @@ export function saveLocalMemories(items: MemoryItem[]): void {
   try {
     localStorage.setItem(STORAGE_KEYS.memories, JSON.stringify(items));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore quota issues
   }
 }
 
@@ -149,7 +187,7 @@ export function saveLocalConversations(convs: Conversation[]): void {
   try {
     localStorage.setItem(STORAGE_KEYS.conversations, JSON.stringify(convs));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore quota issues
   }
 }
 
@@ -167,7 +205,7 @@ export function saveLocalPersona(config: PersonaConfig): void {
   try {
     localStorage.setItem(STORAGE_KEYS.persona, JSON.stringify(normalizePersona(config)));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore quota issues
   }
 }
 
@@ -185,7 +223,335 @@ export function saveLocalMood(mood: MoodState): void {
   try {
     localStorage.setItem(STORAGE_KEYS.mood, JSON.stringify(sanitizeMoodState(mood)));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalNotes(): NoteItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.notes);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalNotes(notes: NoteItem[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalReminders(): ReminderItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.reminders);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalReminders(reminders: ReminderItem[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.reminders, JSON.stringify(reminders));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalSkills(): Skill[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.skills);
+    if (!raw) {
+      const defaults = createPreinstalledSkills();
+      saveLocalSkills(defaults);
+      return defaults;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return createPreinstalledSkills();
+    const cleaned = parsed
+      .map((item, idx) => sanitizeSkill(item, `skill_loaded_${idx}`))
+      .filter((s): s is Skill => Boolean(s));
+    return cleaned.length > 0 ? cleaned : createPreinstalledSkills();
+  } catch {
+    return createPreinstalledSkills();
+  }
+}
+
+export function saveLocalSkills(skills: Skill[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.skills, JSON.stringify(skills));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalAgents(): CustomAgent[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.agents);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item, idx) => sanitizeAgent(item, `agent_loaded_${idx}`))
+      .filter((a): a is CustomAgent => Boolean(a));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalAgents(agents: CustomAgent[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.agents, JSON.stringify(agents));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalActivityLog(): ActivityLogEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.activityLog);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 300) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalActivityLog(entries: ActivityLogEntry[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.activityLog, JSON.stringify(entries.slice(0, 300)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+// --- Wave B/C/D Local Storage Helpers ---
+export function loadLocalKnowledgeDocs(): KnowledgeDoc[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.knowledgeDocs);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 60) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalKnowledgeDocs(docs: KnowledgeDoc[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.knowledgeDocs, JSON.stringify(docs.slice(0, 60)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalKnowledgeGraph(): KnowledgeGraphEdge[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.knowledgeGraph);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalKnowledgeGraph(edges: KnowledgeGraphEdge[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.knowledgeGraph, JSON.stringify(edges.slice(0, 200)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalEpisodicSummaries(): EpisodicSummary[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.episodicSummaries);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 80) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalEpisodicSummaries(items: EpisodicSummary[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.episodicSummaries, JSON.stringify(items.slice(0, 80)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalMemoryRetention(): MemoryRetentionConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.memoryRetention);
+    if (!raw) return { ...DEFAULT_MEMORY_RETENTION };
+    const p = JSON.parse(raw) as Partial<MemoryRetentionConfig>;
+    return {
+      shortTermExpiryDays:
+        typeof p.shortTermExpiryDays === 'number' && p.shortTermExpiryDays >= 0
+          ? Math.min(365, Math.round(p.shortTermExpiryDays))
+          : DEFAULT_MEMORY_RETENTION.shortTermExpiryDays,
+      episodicExpiryDays:
+        typeof p.episodicExpiryDays === 'number' && p.episodicExpiryDays >= 0
+          ? Math.min(365, Math.round(p.episodicExpiryDays))
+          : DEFAULT_MEMORY_RETENTION.episodicExpiryDays,
+      excludedCategories: Array.isArray(p.excludedCategories) ? p.excludedCategories : [],
+      useEmbeddingsWhenAvailable:
+        typeof p.useEmbeddingsWhenAvailable === 'boolean'
+          ? p.useEmbeddingsWhenAvailable
+          : DEFAULT_MEMORY_RETENTION.useEmbeddingsWhenAvailable,
+    };
+  } catch {
+    return { ...DEFAULT_MEMORY_RETENTION };
+  }
+}
+
+export function saveLocalMemoryRetention(config: MemoryRetentionConfig): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.memoryRetention, JSON.stringify(config));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalPolicyMap(): PolicyMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.policyMap);
+    return raw ? sanitizePolicyMap(JSON.parse(raw)) : createDefaultPolicyMap();
+  } catch {
+    return createDefaultPolicyMap();
+  }
+}
+
+export function saveLocalPolicyMap(map: PolicyMap): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.policyMap, JSON.stringify(sanitizePolicyMap(map)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalLimitProof(): LimitProofConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.limitProof);
+    if (!raw) return { ...DEFAULT_LIMIT_PROOF_CONFIG };
+    const p = JSON.parse(raw) as Partial<LimitProofConfig>;
+    return {
+      enabled: typeof p.enabled === 'boolean' ? p.enabled : DEFAULT_LIMIT_PROOF_CONFIG.enabled,
+      responseCacheEnabled:
+        typeof p.responseCacheEnabled === 'boolean'
+          ? p.responseCacheEnabled
+          : DEFAULT_LIMIT_PROOF_CONFIG.responseCacheEnabled,
+      autoContextTrim:
+        typeof p.autoContextTrim === 'boolean'
+          ? p.autoContextTrim
+          : DEFAULT_LIMIT_PROOF_CONFIG.autoContextTrim,
+      lightModelForSimpleQueries:
+        typeof p.lightModelForSimpleQueries === 'boolean'
+          ? p.lightModelForSimpleQueries
+          : DEFAULT_LIMIT_PROOF_CONFIG.lightModelForSimpleQueries,
+      localBrainFallback:
+        typeof p.localBrainFallback === 'boolean'
+          ? p.localBrainFallback
+          : DEFAULT_LIMIT_PROOF_CONFIG.localBrainFallback,
+    };
+  } catch {
+    return { ...DEFAULT_LIMIT_PROOF_CONFIG };
+  }
+}
+
+export function saveLocalLimitProof(cfg: LimitProofConfig): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.limitProof, JSON.stringify(cfg));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalEvaluations(): ReplyEvaluation[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.evaluations);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalEvaluations(evals: ReplyEvaluation[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.evaluations, JSON.stringify(evals.slice(0, 200)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalPromptVersions(): PromptVersion[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.promptVersions);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 15) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalPromptVersions(versions: PromptVersion[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.promptVersions, JSON.stringify(versions.slice(0, 15)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalSnapshots(): SystemSnapshot[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.snapshots);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalSnapshots(snapshots: SystemSnapshot[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.snapshots, JSON.stringify(snapshots.slice(0, 8)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+export function loadLocalAndroidOptIn(): AndroidAssistantOptIn {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.androidOptIn);
+    if (!raw) return { ...DEFAULT_ANDROID_OPT_IN };
+    const p = JSON.parse(raw) as Partial<AndroidAssistantOptIn>;
+    return {
+      notifications: Boolean(p.notifications),
+      contacts: Boolean(p.contacts),
+      calendar: Boolean(p.calendar),
+      location: Boolean(p.location),
+      appLauncher: Boolean(p.appLauncher),
+      wakeWord: Boolean(p.wakeWord),
+    };
+  } catch {
+    return { ...DEFAULT_ANDROID_OPT_IN };
+  }
+}
+
+export function saveLocalAndroidOptIn(cfg: AndroidAssistantOptIn): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.androidOptIn, JSON.stringify(cfg));
+  } catch {
+    // Ignore quota issues
   }
 }
 
@@ -320,7 +686,7 @@ export async function saveFirestorePersona(uid: string, config: PersonaConfig): 
       speechRate: clean.speechRate,
       memoryAutoSave: clean.memoryAutoSave,
       autoMemory: clean.memoryAutoSave === 'auto',
-      preferredModel: clean.preferredModel,
+      preferredModel: clean.preferredModel.slice(0, 80),
       updatedAt: serverTimestamp(),
     };
     const existing = await getDoc(ref);
@@ -374,6 +740,8 @@ export async function saveFirestoreMood(uid: string, mood: MoodState): Promise<v
   const docPath = `users/${uid}/state/mood`;
   const ref = doc(db, 'users', uid, 'state', 'mood');
   const clean = sanitizeMoodState(mood);
+  // Firestore security rules whitelist the 6 canonical dominantMood enums
+  const firestoreDominantMood = clean.dominantMood === 'gentle' ? 'devoted' : clean.dominantMood;
   try {
     const existing = await getDoc(ref);
     if (existing.exists()) {
@@ -382,7 +750,7 @@ export async function saveFirestoreMood(uid: string, mood: MoodState): Promise<v
         jealousy: clean.jealousy,
         curiosity: clean.curiosity,
         energy: clean.energy,
-        dominantMood: clean.dominantMood,
+        dominantMood: firestoreDominantMood,
         stressSupportActive: clean.stressSupportActive,
         updatedAt: serverTimestamp(),
       });
@@ -393,7 +761,7 @@ export async function saveFirestoreMood(uid: string, mood: MoodState): Promise<v
         jealousy: clean.jealousy,
         curiosity: clean.curiosity,
         energy: clean.energy,
-        dominantMood: clean.dominantMood,
+        dominantMood: firestoreDominantMood,
         stressSupportActive: clean.stressSupportActive,
         updatedAt: serverTimestamp(),
       });
@@ -552,29 +920,46 @@ export function selectRelevantMemories(
     .map((entry) => entry.mem);
 }
 
-// --- Export & Validated Import ---
+// --- Export & Validated Import (v3 backward-compatible with v1/v2) ---
 export interface SentinelExportBundle {
-  version: 2;
+  version: 3;
   exportedAt: string;
   persona: PersonaConfig;
   mood: MoodState;
   memories: MemoryItem[];
   conversations: Conversation[];
+  notes: NoteItem[];
+  reminders: ReminderItem[];
+  skills: Skill[];
+  agents: CustomAgent[];
+  activityLog: ActivityLogEntry[];
 }
 
 export function buildExportBundle(
   persona: PersonaConfig,
   memories: MemoryItem[],
   conversations: Conversation[],
-  mood: MoodState
+  mood: MoodState,
+  extras?: {
+    notes?: NoteItem[];
+    reminders?: ReminderItem[];
+    skills?: Skill[];
+    agents?: CustomAgent[];
+    activityLog?: ActivityLogEntry[];
+  }
 ): SentinelExportBundle {
   return {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     persona: normalizePersona(persona),
     mood: sanitizeMoodState(mood),
     memories,
     conversations,
+    notes: extras?.notes ?? [],
+    reminders: extras?.reminders ?? [],
+    skills: extras?.skills ?? [],
+    agents: extras?.agents ?? [],
+    activityLog: extras?.activityLog ?? [],
   };
 }
 
@@ -585,6 +970,10 @@ export function validateImportBundle(rawJson: string): {
   conversations: Conversation[];
   persona?: PersonaConfig;
   mood?: MoodState;
+  notes: NoteItem[];
+  reminders: ReminderItem[];
+  skills: Skill[];
+  agents: CustomAgent[];
   blockedMemoriesCount: number;
 } {
   let parsed: unknown;
@@ -596,6 +985,10 @@ export function validateImportBundle(rawJson: string): {
       error: 'Invalid JSON file. Please choose a SENTINEL backup file.',
       memories: [],
       conversations: [],
+      notes: [],
+      reminders: [],
+      skills: [],
+      agents: [],
       blockedMemoriesCount: 0,
     };
   }
@@ -606,6 +999,10 @@ export function validateImportBundle(rawJson: string): {
       error: 'Backup file format is invalid.',
       memories: [],
       conversations: [],
+      notes: [],
+      reminders: [],
+      skills: [],
+      agents: [],
       blockedMemoriesCount: 0,
     };
   }
@@ -620,17 +1017,14 @@ export function validateImportBundle(rawJson: string): {
       if (!item || typeof item !== 'object') continue;
       const content = typeof item.content === 'string' ? item.content.trim().slice(0, 500) : '';
       if (!content) continue;
-
       const guard = inspectMemorySafety(content);
       if (!guard.allowed) {
         blockedMemoriesCount += 1;
         continue;
       }
-
       const category = validCats.has(item.category as MemoryCategory)
         ? (item.category as MemoryCategory)
         : 'other';
-
       memories.push({
         id: makeSafeId('mem'),
         content,
@@ -676,6 +1070,46 @@ export function validateImportBundle(rawJson: string): {
     }
   }
 
+  const notes: NoteItem[] = Array.isArray(obj.notes)
+    ? obj.notes
+        .slice(0, 200)
+        .filter((n): n is NoteItem => Boolean(n) && typeof n === 'object' && typeof n.body === 'string')
+        .map((n) => ({
+          id: makeSafeId('note'),
+          title: typeof n.title === 'string' ? n.title.slice(0, 120) : 'Imported note',
+          body: n.body.slice(0, 2000),
+          createdAt: typeof n.createdAt === 'number' ? n.createdAt : Date.now(),
+          updatedAt: Date.now(),
+        }))
+    : [];
+
+  const reminders: ReminderItem[] = Array.isArray(obj.reminders)
+    ? obj.reminders
+        .slice(0, 200)
+        .filter((r): r is ReminderItem => Boolean(r) && typeof r === 'object' && typeof r.text === 'string')
+        .map((r) => ({
+          id: makeSafeId('rem'),
+          text: r.text.slice(0, 300),
+          dueLabel: typeof r.dueLabel === 'string' ? r.dueLabel.slice(0, 80) : undefined,
+          completed: Boolean(r.completed),
+          createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
+        }))
+    : [];
+
+  const skills: Skill[] = Array.isArray(obj.skills)
+    ? obj.skills
+        .slice(0, 100)
+        .map((s) => sanitizeSkill(s, makeSafeId('skill')))
+        .filter((s): s is Skill => Boolean(s))
+    : [];
+
+  const agents: CustomAgent[] = Array.isArray(obj.agents)
+    ? obj.agents
+        .slice(0, 50)
+        .map((a) => sanitizeAgent(a, makeSafeId('agent')))
+        .filter((a): a is CustomAgent => Boolean(a))
+    : [];
+
   const persona = obj.persona && typeof obj.persona === 'object' ? normalizePersona(obj.persona) : undefined;
   const mood = obj.mood && typeof obj.mood === 'object' ? sanitizeMoodState(obj.mood) : undefined;
 
@@ -685,6 +1119,10 @@ export function validateImportBundle(rawJson: string): {
     conversations,
     persona,
     mood,
+    notes,
+    reminders,
+    skills,
+    agents,
     blockedMemoriesCount,
   };
 }

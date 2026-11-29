@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
-import { SentinelAvatar } from './SentinelAvatar';
+import { CoreLogo } from './CoreLogo';
 
 interface PasscodeGateProps {
   configured: boolean;
@@ -74,9 +74,12 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
       <div className="fixed inset-0 hud-scanlines pointer-events-none" aria-hidden="true" />
       <div className="relative z-10 w-full max-w-md hud-glass-elevated rounded-3xl p-6 sm:p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
-          <div className="relative p-1 rounded-full border border-cyan-400/35 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
-            <SentinelAvatar size="lg" />
-          </div>
+          <CoreLogo
+            mode="mix"
+            state={loading ? 'thinking' : 'idle'}
+            size={92}
+            label="SENTINEL Core"
+          />
           <div className="space-y-1">
             <h1 className="text-2xl font-bold tracking-tight text-white">SENTINEL</h1>
             <p className="text-sm text-slate-400">
@@ -102,7 +105,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
                 placeholder="At least 12 characters"
                 minLength={12}
                 required
-                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-cyan-400/25 px-4 pr-12 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-[var(--hud-border-strong)] px-4 pr-12 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-[var(--hud-accent)]"
               />
               <button
                 type="button"
@@ -132,7 +135,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
                 placeholder="Re-enter your passcode"
                 minLength={12}
                 required
-                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-cyan-400/25 px-4 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-[var(--hud-border-strong)] px-4 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-[var(--hud-accent)]"
               />
             </div>
           )}
@@ -166,7 +169,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
           {isSetupMode ? (
             <p>
               First-run protection: this passcode is hashed on the server with scrypt. For permanent
-              deployments, also set <span className="font-mono text-cyan-300">OWNER_PASSCODE_HASH</span> in
+              deployments, also set <span className="font-mono hud-accent-text">OWNER_PASSCODE_HASH</span> in
               Settings &gt; Secrets.
             </p>
           ) : (

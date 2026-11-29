@@ -142,7 +142,7 @@
     },
     "PersonaSettings": {
       "title": "PersonaSettings",
-      "description": "Editable SENTINEL personality and model preference settings.",
+      "description": "Editable SENTINEL personality, mode, voice, memory auto-save, and model settings.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -154,7 +154,12 @@
         },
         "enabled": {
           "type": "boolean",
-          "description": "Whether the SENTINEL yandere persona is active."
+          "description": "Whether the SENTINEL persona is active."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["jarvis", "ultron", "mix"],
+          "description": "Style-only personality mode."
         },
         "name": {
           "type": "string",
@@ -172,9 +177,23 @@
           "type": "boolean",
           "description": "Whether automatic text-to-speech playback is enabled."
         },
+        "voiceName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Preferred browser speechSynthesis voice name."
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Speech synthesis playback speed between 0.5 and 2.0."
+        },
+        "memoryAutoSave": {
+          "type": "string",
+          "enum": ["ask", "auto", "off"],
+          "description": "Memory saving behavior: Ask first, Auto, or Off."
+        },
         "autoMemory": {
           "type": "boolean",
-          "description": "Whether facts are automatically extracted into memory."
+          "description": "Compatibility flag mirroring memoryAutoSave === auto."
         },
         "preferredModel": {
           "type": "string",
@@ -188,7 +207,74 @@
           "description": "Server timestamp of the latest settings update."
         }
       },
-      "required": ["ownerId", "enabled", "name", "systemPrompt", "voiceEnabled", "autoMemory", "preferredModel", "updatedAt"]
+      "required": [
+        "ownerId",
+        "enabled",
+        "mode",
+        "name",
+        "systemPrompt",
+        "voiceEnabled",
+        "voiceName",
+        "speechRate",
+        "memoryAutoSave",
+        "autoMemory",
+        "preferredModel",
+        "updatedAt"
+      ]
+    },
+    "MoodSnapshot": {
+      "title": "MoodSnapshot",
+      "description": "Simulated mood meters (Affection, Jealousy, Curiosity, Energy) persisted per owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "affection": {
+          "type": "number",
+          "description": "Affection score 0-100."
+        },
+        "jealousy": {
+          "type": "number",
+          "description": "Jealousy score 0-100."
+        },
+        "curiosity": {
+          "type": "number",
+          "description": "Curiosity score 0-100."
+        },
+        "energy": {
+          "type": "number",
+          "description": "Energy score 0-100."
+        },
+        "dominantMood": {
+          "type": "string",
+          "enum": ["devoted", "jealous", "curious", "charged", "calm", "protective"],
+          "description": "Derived mood state label."
+        },
+        "stressSupportActive": {
+          "type": "boolean",
+          "description": "Whether calm stress-support override is currently active."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest mood shift."
+        }
+      },
+      "required": [
+        "ownerId",
+        "affection",
+        "jealousy",
+        "curiosity",
+        "energy",
+        "dominantMood",
+        "stressSupportActive",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -210,7 +296,11 @@
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PersonaSettings" },
-      "description": "Private assistant persona and model settings."
+      "description": "Private assistant persona, mode, voice, and model settings."
+    },
+    "/users/{userId}/state/{stateId}": {
+      "schema": { "$ref": "#/entities/MoodSnapshot" },
+      "description": "Private simulated mood state synced across sessions."
     }
   }
 }

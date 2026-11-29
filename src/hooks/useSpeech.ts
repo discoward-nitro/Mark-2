@@ -1,6 +1,7 @@
 /**
- * Browser Speech-to-Text (Web Speech Recognition) and Text-to-Speech (SpeechSynthesis).
- * Zero external API keys or paid services required — runs natively on Android Chrome & desktop.
+ * Browser Speech-to-Text (Web Speech Recognition) and Text-to-Speech (SpeechSynthesis)
+ * with voice selection, playback speed control, and instant stop support.
+ * Zero paid APIs required — runs natively on Android Chrome & desktop browsers.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -29,6 +30,12 @@ interface SpeechRecognitionInstanceLike {
   stop: () => void;
 }
 
+export interface VoiceOption {
+  name: string;
+  lang: string;
+  localService: boolean;
+}
+
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstanceLike) | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -50,17 +57,48 @@ function stripMarkdownForSpeech(text: string): string {
     .trim();
 }
 
-export function useSpeech(onTranscript: (text: string) => void) {
+export function useSpeech(
+  onTranscript: (text: string) => void,
+  options?: { voiceName?: string; speechRate?: number }
+) {
   const [isListening, setIsListening] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [speechError, setSpeechError] = useState<string | null>(null);
+  const [availableVoices, setAvailableVoices] = useState<VoiceOption[]>([]);
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
 
+  const voiceNameRef = useRef(options?.voiceName ?? '');
+  const speechRateRef = useRef(options?.speechRate ?? 1.0);
+  voiceNameRef.current = options?.voiceName ?? '';
+  speechRateRef.current = options?.speechRate ?? 1.0;
+
   const sttSupported = Boolean(getSpeechRecognitionCtor());
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  useEffect(() => {
+    if (!ttsSupported) return;
+
+    const loadVoices = () => {
+      const voices = window.speechSynthesis.getVoices();
+      const deduped: VoiceOption[] = [];
+      const seen = new Set<string>();
+      for (const v of voices) {
+        if (seen.has(v.name)) continue;
+        seen.add(v.name);
+        deduped.push({ name: v.name, lang: v.lang, localService: v.localService });
+      }
+      setAvailableVoices(deduped);
+    };
+
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, [ttsSupported]);
 
   useEffect(() => {
     return () => {
@@ -142,7 +180,7 @@ export function useSpeech(onTranscript: (text: string) => void) {
   }, [ttsSupported]);
 
   const speakText = useCallback(
-    (text: string, messageId: string) => {
+    (text: string, messageId: string, override?: { voiceName?: string; speechRate?: number }) => {
       if (!ttsSupported) return;
 
       if (speakingMessageId === messageId) {
@@ -156,15 +194,23 @@ export function useSpeech(onTranscript: (text: string) => void) {
       if (!cleaned) return;
 
       const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.rate = 1.03;
-      utterance.pitch = 1.08;
+      const rate = override?.speechRate ?? speechRateRef.current;
+      utterance.rate = Math.max(0.5, Math.min(2.0, rate || 1.0));
+      utterance.pitch = 1.04;
 
       const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        voices.find((v) => /en/i.test(v.lang) && /(female|samantha|victoria|google us english|aria|jenny|kyoko)/i.test(v.name)) ??
+      const desiredName = override?.voiceName ?? voiceNameRef.current;
+      const chosen =
+        (desiredName ? voices.find((v) => v.name === desiredName) : undefined) ??
+        voices.find(
+          (v) =>
+            /en/i.test(v.lang) &&
+            /(female|samantha|victoria|google us english|aria|jenny|kyoko|zira)/i.test(v.name)
+        ) ??
         voices.find((v) => /en/i.test(v.lang));
-      if (preferred) {
-        utterance.voice = preferred;
+
+      if (chosen) {
+        utterance.voice = chosen;
       }
 
       utterance.onend = () => setSpeakingMessageId(null);
@@ -179,8 +225,10 @@ export function useSpeech(onTranscript: (text: string) => void) {
   return {
     sttSupported,
     ttsSupported,
+    availableVoices,
     isListening,
     speakingMessageId,
+    isSpeaking: speakingMessageId !== null,
     speechError,
     clearSpeechError: () => setSpeechError(null),
     toggleListening,

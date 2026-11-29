@@ -9,7 +9,13 @@ import {
   UserRound,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { DEFAULT_PERSONA_CONFIG, type PersonaConfig } from '../shared/persona';
+import {
+  applyConversationMoodShift,
+  createDefaultMoodState,
+  decayMoodTowardNeutral,
+  type MoodState,
+} from '../shared/mood';
+import type { AssistantMode, PersonaConfig } from '../shared/persona';
 import type {
   AvailableModelOption,
   ChatMessage,
@@ -17,9 +23,10 @@ import type {
   MemoryCategory,
   MemoryItem,
 } from '../shared/phases';
-import { ChatView } from './components/ChatView';
+import { ChatView, type PendingMemoryCandidate } from './components/ChatView';
 import { HistoryDrawer, HistoryList } from './components/HistoryDrawer';
 import { MemoryView } from './components/MemoryView';
+import { ModeSwitcher } from './components/ModeSwitcher';
 import { PasscodeGate } from './components/PasscodeGate';
 import { PersonaView } from './components/PersonaView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -37,14 +44,18 @@ import {
   ensureFirestoreWorkspace,
   fetchFirestoreConversations,
   fetchFirestoreMemories,
+  fetchFirestoreMood,
   fetchFirestorePersona,
   loadLocalConversations,
   loadLocalMemories,
+  loadLocalMood,
   loadLocalPersona,
   makeSafeId,
+  saveFirestoreMood,
   saveFirestorePersona,
   saveLocalConversations,
   saveLocalMemories,
+  saveLocalMood,
   saveLocalPersona,
   selectRelevantMemories,
   updateFirestoreMemory,
@@ -88,7 +99,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [persona, setPersona] = useState<PersonaConfig>(() => loadLocalPersona());
+  const [mood, setMood] = useState<MoodState>(() => loadLocalMood());
   const [memories, setMemories] = useState<MemoryItem[]>(() => loadLocalMemories());
+  const [pendingMemories, setPendingMemories] = useState<PendingMemoryCandidate[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>(() => loadLocalConversations());
   const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
     const loaded = loadLocalConversations();
@@ -103,9 +116,31 @@ export default function App() {
   const streamAbortRef = useRef<AbortController | null>(null);
   const isOnline = useOnlineStatus();
 
-  const speech = useSpeech((transcript) => {
-    setDraftText(transcript);
-  });
+  const speech = useSpeech(
+    (transcript) => {
+      setDraftText(transcript);
+    },
+    {
+      voiceName: persona.voiceName,
+      speechRate: persona.speechRate,
+    }
+  );
+
+  // Sync browser/Android status bar theme-color with active HUD mode (Jarvis cyan vs Ultron crimson)
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', persona.mode === 'ultron' ? '#0B0507' : '#05080F');
+    }
+  }, [persona.mode]);
+
+  // Gently decay mood back toward neutral baseline over time
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setMood((prev) => decayMoodTowardNeutral(prev, Date.now()));
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   // Check server auth configuration status on boot
   const checkAuthStatus = useCallback(async () => {
@@ -120,7 +155,7 @@ export default function App() {
         setConfigSource(data.configSource ?? 'unconfigured');
       }
     } catch {
-      // Offline boot: allow viewing PasscodeGate or cached state
+      // Offline boot
     } finally {
       setAuthReady(true);
     }
@@ -171,6 +206,10 @@ export default function App() {
     saveLocalPersona(persona);
   }, [persona]);
 
+  useEffect(() => {
+    saveLocalMood(mood);
+  }, [mood]);
+
   // Listen to Firebase Auth state and sync Firestore when signed in
   useEffect(() => {
     if (!auth) return;
@@ -183,13 +222,13 @@ export default function App() {
       setFirebaseSyncStatus('Syncing...');
       try {
         await ensureFirestoreWorkspace(user.uid);
-        const [cloudMemories, cloudPersona, cloudConvs] = await Promise.all([
+        const [cloudMemories, cloudPersona, cloudMood, cloudConvs] = await Promise.all([
           fetchFirestoreMemories(user.uid),
           fetchFirestorePersona(user.uid),
+          fetchFirestoreMood(user.uid),
           fetchFirestoreConversations(user.uid),
         ]);
 
-        // Merge local memories into cloud if cloud is empty
         if (cloudMemories.length > 0) {
           setMemories(cloudMemories);
         } else {
@@ -203,6 +242,12 @@ export default function App() {
           setPersona(cloudPersona);
         } else {
           await saveFirestorePersona(user.uid, loadLocalPersona());
+        }
+
+        if (cloudMood) {
+          setMood(cloudMood);
+        } else {
+          await saveFirestoreMood(user.uid, loadLocalMood());
         }
 
         if (cloudConvs.length > 0) {
@@ -286,12 +331,32 @@ export default function App() {
     await signOut(auth);
   };
 
-  // --- Persona Actions ---
+  // --- Persona & Mode Actions ---
   const handleSavePersona = async (next: PersonaConfig) => {
-    setPersona(next);
+    const synced: PersonaConfig = {
+      ...next,
+      autoMemory: next.memoryAutoSave === 'auto',
+    };
+    setPersona(synced);
     if (firebaseUser) {
       try {
-        await saveFirestorePersona(firebaseUser.uid, next);
+        await saveFirestorePersona(firebaseUser.uid, synced);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
+  const handleChangeMode = (mode: AssistantMode) => {
+    void handleSavePersona({ ...persona, mode });
+  };
+
+  const handleResetMood = async () => {
+    const fresh = createDefaultMoodState(Date.now());
+    setMood(fresh);
+    if (firebaseUser) {
+      try {
+        await saveFirestoreMood(firebaseUser.uid, fresh);
       } catch (err) {
         console.error(err);
       }
@@ -323,6 +388,16 @@ export default function App() {
     }
   };
 
+  const handleApprovePendingMemory = async (candidate: PendingMemoryCandidate) => {
+    setPendingMemories((prev) => prev.filter((item) => item.id !== candidate.id));
+    await handleAddMemory(candidate.content, candidate.category, 'auto');
+    setNotice({ tone: 'info', text: 'Saved to your memory vault.' });
+  };
+
+  const handleDismissPendingMemory = (id: string) => {
+    setPendingMemories((prev) => prev.filter((item) => item.id !== id));
+  };
+
   const handleUpdateMemory = async (id: string, content: string, category: MemoryCategory) => {
     const updatedAt = Date.now();
     setMemories((prev) =>
@@ -351,6 +426,7 @@ export default function App() {
   const handleClearMemory = async () => {
     const existingIds = memories.map((m) => m.id);
     setMemories([]);
+    setPendingMemories([]);
     if (firebaseUser) {
       for (const id of existingIds) {
         try {
@@ -401,7 +477,7 @@ export default function App() {
 
   // --- Export / Import ---
   const handleExportData = () => {
-    const bundle = buildExportBundle(persona, memories, conversations);
+    const bundle = buildExportBundle(persona, memories, conversations, mood);
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -439,6 +515,17 @@ export default function App() {
       await handleSavePersona(result.persona);
     }
 
+    if (result.mood) {
+      setMood(result.mood);
+      if (firebaseUser) {
+        try {
+          await saveFirestoreMood(firebaseUser.uid, result.mood);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+    }
+
     const skippedText =
       result.blockedMemoriesCount > 0
         ? ` (${result.blockedMemoriesCount} sensitive item${result.blockedMemoriesCount === 1 ? '' : 's'} blocked for safety)`
@@ -446,13 +533,34 @@ export default function App() {
     return `Imported ${result.memories.length} memories and ${result.conversations.length} chats${skippedText}.`;
   };
 
-  // --- Streaming Chat + Auto Memory Extraction ---
+  // --- Streaming Chat + Mood Shift + Memory Ask/Auto/Off ---
   const handleSendMessage = async (text: string) => {
     if (!sessionToken || isStreaming) return;
     setNotice(null);
     speech.stopListening();
 
     const now = Date.now();
+
+    // Find timestamp of last user message across conversations to detect absence ("being ignored")
+    let lastUserMsgAt: number | null = null;
+    for (const c of conversations) {
+      for (let i = c.messages.length - 1; i >= 0; i -= 1) {
+        if (c.messages[i].role === 'user') {
+          if (lastUserMsgAt === null || c.messages[i].createdAt > lastUserMsgAt) {
+            lastUserMsgAt = c.messages[i].createdAt;
+          }
+          break;
+        }
+      }
+    }
+
+    // Shift simulated mood from this message and persist
+    const updatedMood = applyConversationMoodShift(mood, text, lastUserMsgAt, now);
+    setMood(updatedMood);
+    if (firebaseUser) {
+      void saveFirestoreMood(firebaseUser.uid, updatedMood).catch((err) => console.error(err));
+    }
+
     const userMsg: ChatMessage = {
       id: makeSafeId('msg'),
       role: 'user',
@@ -503,7 +611,6 @@ export default function App() {
 
     const currentConvId = convId;
 
-    // Persist conversation & user message to Firestore if synced
     if (firebaseUser) {
       void (async () => {
         try {
@@ -521,14 +628,14 @@ export default function App() {
       })();
     }
 
-    // Select relevant memories to inject into prompt
     const relevant = selectRelevantMemories(text, memories, 12).map((m) => ({
       content: m.content,
       category: m.category,
     }));
 
-    // Run automatic memory extraction in parallel (if enabled)
-    if (persona.autoMemory) {
+    // Memory extraction honoring Ask first / Auto / Off
+    if (persona.memoryAutoSave !== 'off') {
+      const saveMode = persona.memoryAutoSave;
       void (async () => {
         try {
           const extRes = await fetch('/api/memories/extract', {
@@ -551,15 +658,24 @@ export default function App() {
           if (extData.blocked && extData.reason) {
             setNotice({ tone: 'warn', text: extData.reason });
           } else if (Array.isArray(extData.memories) && extData.memories.length > 0) {
-            for (const cand of extData.memories) {
-              await handleAddMemory(cand.content, cand.category, 'auto');
+            if (saveMode === 'ask') {
+              const queued: PendingMemoryCandidate[] = extData.memories.map((cand) => ({
+                id: makeSafeId('cand'),
+                content: cand.content,
+                category: cand.category,
+              }));
+              setPendingMemories((prev) => [...prev, ...queued]);
+            } else if (saveMode === 'auto') {
+              for (const cand of extData.memories) {
+                await handleAddMemory(cand.content, cand.category, 'auto');
+              }
+              setNotice({
+                tone: 'info',
+                text: `Saved ${extData.memories.length} new ${
+                  extData.memories.length === 1 ? 'memory' : 'memories'
+                } to your vault.`,
+              });
             }
-            setNotice({
-              tone: 'info',
-              text: `Saved ${extData.memories.length} new ${
-                extData.memories.length === 1 ? 'memory' : 'memories'
-              } to your vault.`,
-            });
           }
         } catch {
           // Non-critical background extraction
@@ -589,9 +705,11 @@ export default function App() {
           history: historyForModel,
           persona: {
             enabled: persona.enabled,
+            mode: persona.mode,
             name: persona.name,
             systemPrompt: persona.systemPrompt,
           },
+          mood: updatedMood,
           memories: relevant,
         }),
       });
@@ -698,8 +816,7 @@ export default function App() {
                       ? {
                           ...m,
                           content:
-                            fullReply ||
-                            `Could not complete this reply: ${message}`,
+                            fullReply || `Could not complete this reply: ${message}`,
                         }
                       : m
                   ),
@@ -716,8 +833,11 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#0A0A0E] text-zinc-400 flex items-center justify-center text-sm">
-        Loading SENTINEL...
+      <div
+        data-mode="mix"
+        className="min-h-screen hud-canvas text-slate-400 flex items-center justify-center text-sm"
+      >
+        Initializing SENTINEL HUD...
       </div>
     );
   }
@@ -736,7 +856,11 @@ export default function App() {
     ? `Firestore cloud (${firebaseSyncStatus})`
     : 'Local device storage';
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const navItems: Array<{
+    id: TabId;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'memory', label: 'Memory', icon: Brain },
     { id: 'persona', label: 'Persona', icon: UserRound },
@@ -753,12 +877,18 @@ export default function App() {
           : 'Settings';
 
   return (
-    <div className="h-[100dvh] bg-[#0A0A0E] text-[#F4F4F6] flex flex-col lg:grid lg:grid-cols-[288px_1fr] overflow-hidden">
-      {/* Desktop Persistent Sidebar */}
-      <aside className="hidden lg:flex flex-col h-full bg-[#101016] border-r border-white/8 p-4 min-h-0">
-        <div className="flex items-center justify-between pb-4 mb-3 border-b border-white/8">
+    <div
+      data-mode={persona.mode}
+      className="h-[100dvh] hud-canvas text-slate-100 flex flex-col lg:grid lg:grid-cols-[296px_1fr] overflow-hidden relative"
+    >
+      {/* Subtle HUD scanline overlay */}
+      <div className="fixed inset-0 hud-scanlines pointer-events-none z-0" aria-hidden="true" />
+
+      {/* Desktop Persistent HUD Sidebar */}
+      <aside className="relative z-10 hidden lg:flex flex-col h-full hud-glass border-y-0 border-l-0 p-4 min-h-0">
+        <div className="flex items-center justify-between pb-3.5 mb-3 border-b border-white/10">
           <div className="flex items-center gap-3 min-w-0">
-            <SentinelAvatar size="sm" />
+            <SentinelAvatar size="sm" className="border-[var(--hud-border-strong)]" />
             <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
               {persona.name}
             </span>
@@ -768,14 +898,22 @@ export default function App() {
             onClick={() => void handleLockApp()}
             aria-label="Sign out and lock"
             title="Sign out and lock"
-            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/8 transition-colors shrink-0"
+            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <LogOut className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Desktop Mode Switcher */}
+        <div className="pb-3 mb-3 border-b border-white/10">
+          <ModeSwitcher mode={persona.mode} onChange={handleChangeMode} compact />
+        </div>
+
         {/* Desktop Primary Nav */}
-        <nav aria-label="Main navigation" className="grid grid-cols-2 gap-1.5 pb-4 mb-3 border-b border-white/8">
+        <nav
+          aria-label="Main navigation"
+          className="grid grid-cols-2 gap-1.5 pb-3.5 mb-3 border-b border-white/10"
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -784,13 +922,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+                className={`min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap border ${
                   active
-                    ? 'bg-white/10 text-white'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/5'
+                    ? 'bg-[var(--hud-accent-soft)] border-[var(--hud-border-strong)] text-white'
+                    : 'border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-rose-400' : ''}`} />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'hud-accent-text' : ''}`} />
                 <span>{item.label}</span>
               </button>
             );
@@ -811,29 +949,29 @@ export default function App() {
           />
         </div>
 
-        <div className="pt-3 mt-2 border-t border-white/8 space-y-2">
+        <div className="pt-3 mt-2 border-t border-white/10 space-y-2">
           <PWAInstallButton compact />
-          <div className="text-[11px] text-zinc-500 px-1 truncate">
-            {memories.length} memories · {persona.enabled ? 'Persona on' : 'Plain mode'}
+          <div className="text-[11px] text-slate-400 font-mono tabular-nums px-1 truncate">
+            {memories.length} memories · {persona.mode.toUpperCase()}
           </div>
         </div>
       </aside>
 
       {/* Main Column */}
-      <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-        {/* Mobile Compact Top App Bar (52px, strictly within 15% sticky budget with bottom bar) */}
-        <header className="lg:hidden sticky top-0 z-30 h-[52px] pt-safe bg-[#0A0A0E]/92 backdrop-blur-md border-b border-white/8 px-2 flex items-center justify-between gap-2 shrink-0">
+      <div className="relative z-10 flex flex-col flex-1 min-h-0 overflow-hidden">
+        {/* Mobile Compact Top HUD Bar */}
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] pt-safe hud-glass border-x-0 border-t-0 px-2 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label="Open chat history"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <SentinelAvatar size="sm" className="w-7 h-7" />
+            <SentinelAvatar size="sm" className="w-7 h-7 border-[var(--hud-border-strong)]" />
             <span className="font-display text-sm font-semibold text-white truncate">
               {activeTitle}
             </span>
@@ -843,7 +981,7 @@ export default function App() {
             type="button"
             onClick={activeTab === 'chat' ? handleNewChat : () => setActiveTab('chat')}
             aria-label={activeTab === 'chat' ? 'Start new chat' : 'Back to chat'}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -855,20 +993,27 @@ export default function App() {
             <ChatView
               messages={activeConversation?.messages ?? []}
               persona={persona}
+              mood={mood}
               isStreaming={isStreaming}
               isOnline={isOnline}
               notice={notice}
+              pendingMemories={pendingMemories}
+              onApproveMemory={(cand) => void handleApprovePendingMemory(cand)}
+              onDismissMemory={handleDismissPendingMemory}
               onDismissNotice={() => setNotice(null)}
               onSendMessage={(text) => void handleSendMessage(text)}
               onStopStreaming={() => streamAbortRef.current?.abort()}
+              onChangeMode={handleChangeMode}
               sttSupported={speech.sttSupported}
               ttsSupported={speech.ttsSupported}
               isListening={speech.isListening}
+              isSpeaking={speech.isSpeaking}
               speakingMessageId={speech.speakingMessageId}
               speechError={speech.speechError}
               onClearSpeechError={speech.clearSpeechError}
               onToggleListening={speech.toggleListening}
-              onSpeakMessage={speech.speakText}
+              onSpeakMessage={(text, id) => speech.speakText(text, id)}
+              onStopSpeaking={speech.stopSpeaking}
               draftText={draftText}
               onDraftChange={setDraftText}
             />
@@ -878,6 +1023,7 @@ export default function App() {
             <MemoryView
               memories={memories}
               storageLabel={storageLabel}
+              memoryAutoSave={persona.memoryAutoSave}
               onAddMemory={(content, cat) => handleAddMemory(content, cat, 'manual')}
               onUpdateMemory={handleUpdateMemory}
               onDeleteMemory={handleDeleteMemory}
@@ -887,17 +1033,36 @@ export default function App() {
           )}
 
           {activeTab === 'persona' && (
-            <PersonaView persona={persona} onSavePersona={handleSavePersona} />
+            <PersonaView
+              persona={persona}
+              mood={mood}
+              onSavePersona={handleSavePersona}
+              onResetMood={handleResetMood}
+            />
           )}
 
           {activeTab === 'settings' && (
             <SettingsView
               persona={persona}
               models={models}
+              availableVoices={speech.availableVoices}
+              ttsSupported={speech.ttsSupported}
+              isSpeaking={speech.isSpeaking}
               firebaseConfigured={isFirebaseConfigured}
               firebaseUserEmail={firebaseUser?.email ?? null}
               firebaseSyncStatus={firebaseSyncStatus}
               onUpdatePersona={handleSavePersona}
+              onTestVoice={() =>
+                speech.speakText(
+                  persona.mode === 'ultron'
+                    ? 'Voice systems online. Try to keep up.'
+                    : persona.mode === 'jarvis'
+                      ? 'All voice systems calibrated and standing by.'
+                      : 'Voice systems online, ne~ Ready whenever you are.',
+                  'voice-test-sample'
+                )
+              }
+              onStopSpeaking={speech.stopSpeaking}
               onGoogleSignIn={handleGoogleSignIn}
               onGoogleSignOut={handleGoogleSignOut}
               onClearMemory={handleClearMemory}
@@ -910,10 +1075,10 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Bottom Tab Bar (56px, natural thumb zone) */}
+        {/* Mobile Bottom HUD Nav Bar */}
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden sticky bottom-0 z-30 bg-[#101016]/95 backdrop-blur-md border-t border-white/8 grid grid-cols-4 h-14 pb-safe shrink-0"
+          className="lg:hidden sticky bottom-0 z-30 hud-glass border-x-0 border-b-0 grid grid-cols-4 h-14 pb-safe shrink-0"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -924,7 +1089,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab(item.id)}
                 className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
-                  active ? 'text-rose-400' : 'text-zinc-400 hover:text-zinc-200'
+                  active ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <Icon className="w-5 h-5" />

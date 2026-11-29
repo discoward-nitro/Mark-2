@@ -34,7 +34,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="px-1.5 py-0.5 rounded bg-white/8 text-rose-200 font-mono text-[0.85em]"
+          className="px-1.5 py-0.5 rounded bg-white/10 hud-accent-text font-mono text-[0.85em]"
         >
           {token.slice(1, -1)}
         </code>
@@ -47,7 +47,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       nodes.push(
-        <em key={key} className="italic text-zinc-200">
+        <em key={key} className="italic text-slate-200">
           {token.slice(1, -1)}
         </em>
       );
@@ -58,7 +58,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
           href={match[3]}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-rose-400 underline underline-offset-2 hover:text-rose-300"
+          className="hud-accent-text underline underline-offset-2 hover:brightness-125"
         >
           {match[2]}
         </a>
@@ -91,7 +91,7 @@ export const SafeMarkdown: React.FC<{ content: string }> = ({ content }) => {
       blocks.push(
         <pre
           key={`code-${partIndex}`}
-          className="my-2.5 overflow-x-auto rounded-xl bg-[#09090D] border border-white/8 p-3.5 text-xs font-mono text-zinc-200 leading-relaxed"
+          className="my-2.5 overflow-x-auto rounded-xl bg-black/55 border border-white/10 p-3.5 text-xs font-mono text-slate-200 leading-relaxed"
         >
           <code>{codeBody.trimEnd()}</code>
         </pre>
@@ -109,7 +109,7 @@ export const SafeMarkdown: React.FC<{ content: string }> = ({ content }) => {
       blocks.push(
         <Tag
           key={`list-${partIndex}-${keySuffix}`}
-          className={`my-2 space-y-1.5 pl-5 ${listOrdered ? 'list-decimal' : 'list-disc'} text-zinc-200`}
+          className={`my-2 space-y-1.5 pl-5 ${listOrdered ? 'list-decimal' : 'list-disc'} text-slate-200`}
         >
           {listItems.map((item, i) => (
             <li key={i} className="leading-relaxed">
@@ -160,5 +160,5 @@ export const SafeMarkdown: React.FC<{ content: string }> = ({ content }) => {
     flushList('end');
   });
 
-  return <div className="text-[15px] text-zinc-100 break-words">{blocks}</div>;
+  return <div className="text-[15px] text-slate-100 break-words">{blocks}</div>;
 };

@@ -67,23 +67,29 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0E] text-[#F4F4F6] flex flex-col items-center justify-center p-5">
-      <div className="w-full max-w-md rounded-3xl bg-[#13131A] border border-white/10 p-6 sm:p-8 space-y-6">
+    <div
+      data-mode="mix"
+      className="min-h-screen hud-canvas text-slate-100 flex flex-col items-center justify-center p-5 relative"
+    >
+      <div className="fixed inset-0 hud-scanlines pointer-events-none" aria-hidden="true" />
+      <div className="relative z-10 w-full max-w-md hud-glass-elevated rounded-3xl p-6 sm:p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
-          <SentinelAvatar size="lg" />
+          <div className="relative p-1 rounded-full border border-cyan-400/35 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
+            <SentinelAvatar size="lg" />
+          </div>
           <div className="space-y-1">
             <h1 className="text-2xl font-bold tracking-tight text-white">SENTINEL</h1>
-            <p className="text-sm text-zinc-400">
+            <p className="text-sm text-slate-400">
               {isSetupMode
-                ? 'Create your 12+ character owner passcode to lock this assistant.'
-                : 'Enter your owner passcode to unlock your private workspace.'}
+                ? 'Create your 12+ character owner passcode to secure this HUD.'
+                : 'Enter your owner passcode to unlock your private HUD.'}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <label htmlFor="owner-passcode" className="block text-sm font-medium text-zinc-200">
+            <label htmlFor="owner-passcode" className="block text-sm font-medium text-slate-200">
               {isSetupMode ? 'New owner passcode' : 'Owner passcode'}
             </label>
             <div className="relative">
@@ -96,25 +102,25 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
                 placeholder="At least 12 characters"
                 minLength={12}
                 required
-                className="w-full min-h-[48px] rounded-xl bg-[#0A0A0E] border border-white/12 px-4 pr-12 text-base text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
+                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-cyan-400/25 px-4 pr-12 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
               />
               <button
                 type="button"
                 onClick={() => setShowPasscode((prev) => !prev)}
                 aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-zinc-400 hover:text-zinc-200"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-slate-100"
               >
                 {showPasscode ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
               </button>
             </div>
-            <p className="text-xs text-zinc-500 tabular-nums">
+            <p className="text-xs text-slate-400 font-mono tabular-nums">
               {passcode.trim().length} / 12 minimum characters
             </p>
           </div>
 
           {isSetupMode && (
             <div className="space-y-2">
-              <label htmlFor="confirm-passcode" className="block text-sm font-medium text-zinc-200">
+              <label htmlFor="confirm-passcode" className="block text-sm font-medium text-slate-200">
                 Confirm passcode
               </label>
               <input
@@ -126,7 +132,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
                 placeholder="Re-enter your passcode"
                 minLength={12}
                 required
-                className="w-full min-h-[48px] rounded-xl bg-[#0A0A0E] border border-white/12 px-4 text-base text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-500"
+                className="w-full min-h-[48px] rounded-xl bg-black/50 border border-cyan-400/25 px-4 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
               />
             </div>
           )}
@@ -134,7 +140,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
           {error && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-950/60 border border-rose-500/30 px-4 py-3 text-sm text-rose-200"
+              className="rounded-xl bg-red-950/60 border border-red-500/40 px-4 py-3 text-sm text-red-200"
             >
               {error}
             </div>
@@ -143,7 +149,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full min-h-[48px] rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+            className="w-full min-h-[48px] rounded-xl hud-accent-btn disabled:opacity-50 font-semibold text-sm flex items-center justify-center gap-2"
           >
             {isSetupMode ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
             <span>
@@ -156,11 +162,11 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
           </button>
         </form>
 
-        <div className="pt-4 border-t border-white/8 text-xs text-zinc-500 leading-relaxed space-y-1.5">
+        <div className="pt-4 border-t border-white/10 text-xs text-slate-400 leading-relaxed space-y-1.5">
           {isSetupMode ? (
             <p>
               First-run protection: this passcode is hashed on the server with scrypt. For permanent
-              cloud deployments, also set <span className="font-mono text-zinc-300">OWNER_PASSCODE_HASH</span> in
+              deployments, also set <span className="font-mono text-cyan-300">OWNER_PASSCODE_HASH</span> in
               Settings &gt; Secrets.
             </p>
           ) : (

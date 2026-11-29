@@ -1,5 +1,6 @@
 /**
  * Hybrid Storage Engine (LocalStorage offline-first + Firebase Firestore free tier sync).
+ * Persists memories, conversations, persona/mode/voice settings, and simulated mood state.
  * Also provides relevant memory ranking and validated JSON export/import.
  */
 import {
@@ -17,14 +18,32 @@ import {
   where,
 } from 'firebase/firestore';
 import { inspectMemorySafety } from '../../shared/memoryGuard';
-import { DEFAULT_PERSONA_CONFIG, type PersonaConfig } from '../../shared/persona';
-import type { ChatMessage, Conversation, MemoryCategory, MemoryItem, MemorySource } from '../../shared/phases';
+import {
+  createDefaultMoodState,
+  decayMoodTowardNeutral,
+  sanitizeMoodState,
+  type MoodState,
+} from '../../shared/mood';
+import {
+  DEFAULT_PERSONA_CONFIG,
+  type AssistantMode,
+  type MemoryAutoSaveMode,
+  type PersonaConfig,
+} from '../../shared/persona';
+import type {
+  ChatMessage,
+  Conversation,
+  MemoryCategory,
+  MemoryItem,
+  MemorySource,
+} from '../../shared/phases';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 const STORAGE_KEYS = {
   memories: 'sentinel_memories_v1',
   conversations: 'sentinel_conversations_v1',
   persona: 'sentinel_persona_v1',
+  mood: 'sentinel_mood_v1',
 } as const;
 
 export function makeSafeId(prefix: string): string {
@@ -39,6 +58,60 @@ function toMillis(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   return Date.now();
+}
+
+function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): PersonaConfig {
+  if (!parsed || typeof parsed !== 'object') {
+    return { ...DEFAULT_PERSONA_CONFIG };
+  }
+  const mode: AssistantMode =
+    parsed.mode === 'jarvis' || parsed.mode === 'ultron' || parsed.mode === 'mix'
+      ? parsed.mode
+      : DEFAULT_PERSONA_CONFIG.mode;
+
+  const memoryAutoSave: MemoryAutoSaveMode =
+    parsed.memoryAutoSave === 'ask' ||
+    parsed.memoryAutoSave === 'auto' ||
+    parsed.memoryAutoSave === 'off'
+      ? parsed.memoryAutoSave
+      : parsed.autoMemory === false
+        ? 'off'
+        : DEFAULT_PERSONA_CONFIG.memoryAutoSave;
+
+  const speechRate =
+    typeof parsed.speechRate === 'number' &&
+    Number.isFinite(parsed.speechRate) &&
+    parsed.speechRate >= 0.5 &&
+    parsed.speechRate <= 2.0
+      ? Number(parsed.speechRate.toFixed(2))
+      : DEFAULT_PERSONA_CONFIG.speechRate;
+
+  return {
+    enabled:
+      typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_PERSONA_CONFIG.enabled,
+    mode,
+    name:
+      typeof parsed.name === 'string' && parsed.name.trim()
+        ? parsed.name.slice(0, 60)
+        : DEFAULT_PERSONA_CONFIG.name,
+    systemPrompt:
+      typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
+        ? parsed.systemPrompt.slice(0, 4000)
+        : DEFAULT_PERSONA_CONFIG.systemPrompt,
+    voiceEnabled:
+      typeof parsed.voiceEnabled === 'boolean'
+        ? parsed.voiceEnabled
+        : DEFAULT_PERSONA_CONFIG.voiceEnabled,
+    voiceName:
+      typeof parsed.voiceName === 'string' ? parsed.voiceName.slice(0, 120) : '',
+    speechRate,
+    memoryAutoSave,
+    autoMemory: memoryAutoSave === 'auto',
+    preferredModel:
+      typeof parsed.preferredModel === 'string' && parsed.preferredModel.trim()
+        ? parsed.preferredModel.slice(0, 80)
+        : DEFAULT_PERSONA_CONFIG.preferredModel,
+  };
 }
 
 // --- LocalStorage Read / Write (Always works offline) ---
@@ -84,22 +157,7 @@ export function loadLocalPersona(): PersonaConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.persona);
     if (!raw) return { ...DEFAULT_PERSONA_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<PersonaConfig>;
-    return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_PERSONA_CONFIG.enabled,
-      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.slice(0, 60) : DEFAULT_PERSONA_CONFIG.name,
-      systemPrompt:
-        typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
-          ? parsed.systemPrompt.slice(0, 4000)
-          : DEFAULT_PERSONA_CONFIG.systemPrompt,
-      voiceEnabled:
-        typeof parsed.voiceEnabled === 'boolean' ? parsed.voiceEnabled : DEFAULT_PERSONA_CONFIG.voiceEnabled,
-      autoMemory: typeof parsed.autoMemory === 'boolean' ? parsed.autoMemory : DEFAULT_PERSONA_CONFIG.autoMemory,
-      preferredModel:
-        typeof parsed.preferredModel === 'string' && parsed.preferredModel.trim()
-          ? parsed.preferredModel.slice(0, 80)
-          : DEFAULT_PERSONA_CONFIG.preferredModel,
-    };
+    return normalizePersona(JSON.parse(raw) as Partial<PersonaConfig>);
   } catch {
     return { ...DEFAULT_PERSONA_CONFIG };
   }
@@ -107,7 +165,25 @@ export function loadLocalPersona(): PersonaConfig {
 
 export function saveLocalPersona(config: PersonaConfig): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.persona, JSON.stringify(config));
+    localStorage.setItem(STORAGE_KEYS.persona, JSON.stringify(normalizePersona(config)));
+  } catch {
+    // Ignore storage quota issues gracefully
+  }
+}
+
+export function loadLocalMood(): MoodState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.mood);
+    if (!raw) return createDefaultMoodState();
+    return decayMoodTowardNeutral(sanitizeMoodState(JSON.parse(raw)));
+  } catch {
+    return createDefaultMoodState();
+  }
+}
+
+export function saveLocalMood(mood: MoodState): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.mood, JSON.stringify(sanitizeMoodState(mood)));
   } catch {
     // Ignore storage quota issues gracefully
   }
@@ -210,14 +286,18 @@ export async function fetchFirestorePersona(uid: string): Promise<PersonaConfig 
     const snap = await getDoc(doc(db, 'users', uid, 'settings', 'persona'));
     if (!snap.exists()) return null;
     const data = snap.data();
-    return {
+    return normalizePersona({
       enabled: Boolean(data.enabled),
+      mode: data.mode as AssistantMode,
       name: String(data.name ?? DEFAULT_PERSONA_CONFIG.name),
       systemPrompt: String(data.systemPrompt ?? DEFAULT_PERSONA_CONFIG.systemPrompt),
       voiceEnabled: Boolean(data.voiceEnabled),
+      voiceName: typeof data.voiceName === 'string' ? data.voiceName : '',
+      speechRate: typeof data.speechRate === 'number' ? data.speechRate : 1.0,
+      memoryAutoSave: data.memoryAutoSave as MemoryAutoSaveMode,
       autoMemory: Boolean(data.autoMemory),
       preferredModel: String(data.preferredModel ?? DEFAULT_PERSONA_CONFIG.preferredModel),
-    };
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, docPath);
   }
@@ -227,30 +307,96 @@ export async function saveFirestorePersona(uid: string, config: PersonaConfig): 
   if (!db) return;
   const docPath = `users/${uid}/settings/persona`;
   const ref = doc(db, 'users', uid, 'settings', 'persona');
+  const clean = normalizePersona(config);
   try {
     const payload = {
       ownerId: uid,
-      enabled: Boolean(config.enabled),
-      name: (config.name.trim() || 'SENTINEL').slice(0, 60),
-      systemPrompt: (config.systemPrompt.trim() || DEFAULT_PERSONA_CONFIG.systemPrompt).slice(0, 4000),
-      voiceEnabled: Boolean(config.voiceEnabled),
-      autoMemory: Boolean(config.autoMemory),
-      preferredModel: (config.preferredModel.trim() || 'gemini-4-hydrogen').slice(0, 80),
+      enabled: clean.enabled,
+      mode: clean.mode,
+      name: clean.name,
+      systemPrompt: clean.systemPrompt,
+      voiceEnabled: clean.voiceEnabled,
+      voiceName: clean.voiceName,
+      speechRate: clean.speechRate,
+      memoryAutoSave: clean.memoryAutoSave,
+      autoMemory: clean.memoryAutoSave === 'auto',
+      preferredModel: clean.preferredModel,
       updatedAt: serverTimestamp(),
     };
     const existing = await getDoc(ref);
     if (existing.exists()) {
       await updateDoc(ref, {
         enabled: payload.enabled,
+        mode: payload.mode,
         name: payload.name,
         systemPrompt: payload.systemPrompt,
         voiceEnabled: payload.voiceEnabled,
+        voiceName: payload.voiceName,
+        speechRate: payload.speechRate,
+        memoryAutoSave: payload.memoryAutoSave,
         autoMemory: payload.autoMemory,
         preferredModel: payload.preferredModel,
         updatedAt: payload.updatedAt,
       });
     } else {
       await setDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function fetchFirestoreMood(uid: string): Promise<MoodState | null> {
+  if (!db) return null;
+  const docPath = `users/${uid}/state/mood`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'state', 'mood'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return decayMoodTowardNeutral(
+      sanitizeMoodState({
+        affection: data.affection,
+        jealousy: data.jealousy,
+        curiosity: data.curiosity,
+        energy: data.energy,
+        dominantMood: data.dominantMood,
+        stressSupportActive: data.stressSupportActive,
+        updatedAt: toMillis(data.updatedAt),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function saveFirestoreMood(uid: string, mood: MoodState): Promise<void> {
+  if (!db) return;
+  const docPath = `users/${uid}/state/mood`;
+  const ref = doc(db, 'users', uid, 'state', 'mood');
+  const clean = sanitizeMoodState(mood);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        affection: clean.affection,
+        jealousy: clean.jealousy,
+        curiosity: clean.curiosity,
+        energy: clean.energy,
+        dominantMood: clean.dominantMood,
+        stressSupportActive: clean.stressSupportActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        affection: clean.affection,
+        jealousy: clean.jealousy,
+        curiosity: clean.curiosity,
+        energy: clean.energy,
+        dominantMood: clean.dominantMood,
+        stressSupportActive: clean.stressSupportActive,
+        updatedAt: serverTimestamp(),
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
@@ -395,7 +541,6 @@ export function selectRelevantMemories(
     }
     if (mem.category === 'preference') score += 1.5;
     if (mem.category === 'project') score += 1;
-    // Slight recency boost
     const ageDays = Math.max(0, (Date.now() - mem.updatedAt) / (1000 * 60 * 60 * 24));
     score += Math.max(0, 1.5 - ageDays * 0.05);
     return { mem, score };
@@ -409,9 +554,10 @@ export function selectRelevantMemories(
 
 // --- Export & Validated Import ---
 export interface SentinelExportBundle {
-  version: 1;
+  version: 2;
   exportedAt: string;
   persona: PersonaConfig;
+  mood: MoodState;
   memories: MemoryItem[];
   conversations: Conversation[];
 }
@@ -419,12 +565,14 @@ export interface SentinelExportBundle {
 export function buildExportBundle(
   persona: PersonaConfig,
   memories: MemoryItem[],
-  conversations: Conversation[]
+  conversations: Conversation[],
+  mood: MoodState
 ): SentinelExportBundle {
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    persona,
+    persona: normalizePersona(persona),
+    mood: sanitizeMoodState(mood),
     memories,
     conversations,
   };
@@ -436,6 +584,7 @@ export function validateImportBundle(rawJson: string): {
   memories: MemoryItem[];
   conversations: Conversation[];
   persona?: PersonaConfig;
+  mood?: MoodState;
   blockedMemoriesCount: number;
 } {
   let parsed: unknown;
@@ -516,7 +665,10 @@ export function validateImportBundle(rawJson: string): {
 
       conversations.push({
         id: makeSafeId('conv'),
-        title: typeof conv.title === 'string' && conv.title.trim() ? conv.title.slice(0, 120) : 'Imported chat',
+        title:
+          typeof conv.title === 'string' && conv.title.trim()
+            ? conv.title.slice(0, 120)
+            : 'Imported chat',
         messages,
         createdAt: typeof conv.createdAt === 'number' ? conv.createdAt : Date.now(),
         updatedAt: typeof conv.updatedAt === 'number' ? conv.updatedAt : Date.now(),
@@ -524,36 +676,15 @@ export function validateImportBundle(rawJson: string): {
     }
   }
 
-  let persona: PersonaConfig | undefined;
-  if (obj.persona && typeof obj.persona === 'object') {
-    persona = {
-      enabled: typeof obj.persona.enabled === 'boolean' ? obj.persona.enabled : DEFAULT_PERSONA_CONFIG.enabled,
-      name:
-        typeof obj.persona.name === 'string' && obj.persona.name.trim()
-          ? obj.persona.name.slice(0, 60)
-          : DEFAULT_PERSONA_CONFIG.name,
-      systemPrompt:
-        typeof obj.persona.systemPrompt === 'string' && obj.persona.systemPrompt.trim()
-          ? obj.persona.systemPrompt.slice(0, 4000)
-          : DEFAULT_PERSONA_CONFIG.systemPrompt,
-      voiceEnabled:
-        typeof obj.persona.voiceEnabled === 'boolean'
-          ? obj.persona.voiceEnabled
-          : DEFAULT_PERSONA_CONFIG.voiceEnabled,
-      autoMemory:
-        typeof obj.persona.autoMemory === 'boolean' ? obj.persona.autoMemory : DEFAULT_PERSONA_CONFIG.autoMemory,
-      preferredModel:
-        typeof obj.persona.preferredModel === 'string' && obj.persona.preferredModel.trim()
-          ? obj.persona.preferredModel.slice(0, 80)
-          : DEFAULT_PERSONA_CONFIG.preferredModel,
-    };
-  }
+  const persona = obj.persona && typeof obj.persona === 'object' ? normalizePersona(obj.persona) : undefined;
+  const mood = obj.mood && typeof obj.mood === 'object' ? sanitizeMoodState(obj.mood) : undefined;
 
   return {
     ok: true,
     memories,
     conversations,
     persona,
+    mood,
     blockedMemoriesCount,
   };
 }

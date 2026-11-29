@@ -45,6 +45,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
     }
 
+    function isScore(v) {
+      return (v is int || v is float) && v >= 0 && v <= 100;
+    }
+
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidWorkspace(data, userId) {
       return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
@@ -111,12 +115,24 @@ service cloud.firestore {
     }
 
     function isValidPersonaSettings(data, userId) {
-      return data.keys().hasAll(['ownerId', 'enabled', 'name', 'systemPrompt', 'voiceEnabled', 'autoMemory', 'preferredModel', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'enabled', 'name', 'systemPrompt', 'voiceEnabled', 'autoMemory', 'preferredModel', 'updatedAt'])
+      return data.keys().hasAll([
+          'ownerId', 'enabled', 'mode', 'name', 'systemPrompt',
+          'voiceEnabled', 'voiceName', 'speechRate', 'memoryAutoSave',
+          'autoMemory', 'preferredModel', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'enabled', 'mode', 'name', 'systemPrompt',
+          'voiceEnabled', 'voiceName', 'speechRate', 'memoryAutoSave',
+          'autoMemory', 'preferredModel', 'updatedAt'
+        ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.ownerId == userId
         && data.enabled is bool
+        && data.mode is string
+        && data.mode.size() >= 1
+        && data.mode.size() <= 16
+        && data.mode in ['jarvis', 'ultron', 'mix']
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 60
@@ -124,10 +140,43 @@ service cloud.firestore {
         && data.systemPrompt.size() >= 1
         && data.systemPrompt.size() <= 4000
         && data.voiceEnabled is bool
+        && data.voiceName is string
+        && data.voiceName.size() <= 120
+        && (data.speechRate is int || data.speechRate is float)
+        && data.speechRate >= 0.5
+        && data.speechRate <= 2.0
+        && data.memoryAutoSave is string
+        && data.memoryAutoSave.size() >= 1
+        && data.memoryAutoSave.size() <= 16
+        && data.memoryAutoSave in ['ask', 'auto', 'off']
         && data.autoMemory is bool
         && data.preferredModel is string
         && data.preferredModel.size() >= 1
         && data.preferredModel.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMoodSnapshot(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'affection', 'jealousy', 'curiosity', 'energy',
+          'dominantMood', 'stressSupportActive', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'affection', 'jealousy', 'curiosity', 'energy',
+          'dominantMood', 'stressSupportActive', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isScore(data.affection)
+        && isScore(data.jealousy)
+        && isScore(data.curiosity)
+        && isScore(data.energy)
+        && data.dominantMood is string
+        && data.dominantMood.size() >= 1
+        && data.dominantMood.size() <= 24
+        && data.dominantMood in ['devoted', 'jealous', 'curious', 'charged', 'calm', 'protective']
+        && data.stressSupportActive is bool
         && data.updatedAt is timestamp;
     }
 
@@ -249,9 +298,40 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
           && workspaceExists(userId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'name', 'systemPrompt', 'voiceEnabled', 'autoMemory', 'preferredModel', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'mode', 'name', 'systemPrompt', 'voiceEnabled',
+            'voiceName', 'speechRate', 'memoryAutoSave', 'autoMemory',
+            'preferredModel', 'updatedAt'
+          ]);
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
+      }
+
+      // --- Subcollection: /users/{userId}/state/{stateId} (Simulated Mood) ---
+      match /state/{stateId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(stateId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stateId)
+          && isValidMoodSnapshot(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && workspaceExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stateId)
+          && isValidMoodSnapshot(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && workspaceExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'affection', 'jealousy', 'curiosity', 'energy',
+            'dominantMood', 'stressSupportActive', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(stateId);
       }
     }
   }

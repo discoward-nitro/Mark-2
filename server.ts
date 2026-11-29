@@ -27,7 +27,8 @@ import {
 } from './server/ai/providerRouter.ts';
 import { PHASE_FEATURE_FLAGS } from './shared/featureFlags.ts';
 import { inspectMemorySafety } from './shared/memoryGuard.ts';
-import { buildSystemInstruction } from './shared/persona.ts';
+import { sanitizeMoodState } from './shared/mood.ts';
+import { buildSystemInstruction, type AssistantMode } from './shared/persona.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -159,8 +160,13 @@ async function startServer() {
       }));
 
     const personaInput = body.persona ?? {};
+    const rawMode = personaInput.mode;
+    const mode: AssistantMode =
+      rawMode === 'jarvis' || rawMode === 'ultron' || rawMode === 'mix' ? rawMode : 'mix';
+
     const persona = {
       enabled: typeof personaInput.enabled === 'boolean' ? personaInput.enabled : true,
+      mode,
       name:
         typeof personaInput.name === 'string' && personaInput.name.trim()
           ? personaInput.name.trim().slice(0, 60)
@@ -170,6 +176,8 @@ async function startServer() {
           ? personaInput.systemPrompt.slice(0, 4000)
           : '',
     };
+
+    const mood = body.mood ? sanitizeMoodState(body.mood) : undefined;
 
     const rawMemories: unknown[] = Array.isArray(body.memories) ? body.memories : [];
     const safeMemories = rawMemories
@@ -187,7 +195,7 @@ async function startServer() {
         category: m.category.slice(0, 32),
       }));
 
-    const systemInstruction = buildSystemInstruction(persona, safeMemories);
+    const systemInstruction = buildSystemInstruction(persona, safeMemories, mood);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

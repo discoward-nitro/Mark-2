@@ -18,8 +18,8 @@ export default defineConfig(() => {
           name: 'SENTINEL Personal Assistant',
           short_name: 'SENTINEL',
           description: 'Personal AI assistant with customizable persona, private memory vault, voice chat, and offline support.',
-          theme_color: '#0A0A0E',
-          background_color: '#0A0A0E',
+          theme_color: '#05080F',
+          background_color: '#05080F',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
@@ -46,6 +46,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

@@ -1,0 +1,6 @@
+{
+  "name": "SENTINEL",
+  "description": "Personal AI assistant PWA with customizable Japanese yandere persona, private memory vault, voice chat, and multi-provider fallback.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

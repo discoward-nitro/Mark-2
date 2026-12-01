@@ -32,6 +32,7 @@ import {
   setFallbackOrder,
 } from './server/ai/customProviders.ts';
 import {
+  discoverAllProviderModels,
   extractMemoriesFromTurn,
   generateAgentDraft,
   generateEvolveProposals,
@@ -39,6 +40,9 @@ import {
   generateSkillDraft,
   generateStudioScript,
   getAvailableModels,
+  getLastDiscoveryAt,
+  getProviderDiagnostics,
+  getRecommendedDefaultModelId,
   orchestrateMultiAgent,
   streamChatWithFallback,
   suggestSkillFromPatterns,
@@ -195,10 +199,17 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Models, Custom Providers & Video Provider Routes (Steps 5c & 9) ---
-  app.get('/api/models', requireOwnerSession, (_req, res) => {
+  // --- Models, Provider List-Models Discovery, Custom Providers & Video Provider Routes ---
+  app.get('/api/models', requireOwnerSession, async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (forceRefresh || getLastDiscoveryAt() === 0) {
+      await discoverAllProviderModels();
+    }
     res.json({
       models: getAvailableModels(),
+      providers: getProviderDiagnostics(),
+      recommendedDefaultModelId: getRecommendedDefaultModelId(),
+      lastDiscoveryAt: getLastDiscoveryAt(),
       videoProvider: getVideoProviderStatus(),
       featureFlags: PHASE_FEATURE_FLAGS,
     });
@@ -216,23 +227,40 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
-    res.status(201).json({ models: getAvailableModels() });
+    await discoverAllProviderModels();
+    res.status(201).json({
+      models: getAvailableModels(),
+      providers: getProviderDiagnostics(),
+      recommendedDefaultModelId: getRecommendedDefaultModelId(),
+      lastDiscoveryAt: getLastDiscoveryAt(),
+    });
   });
 
-  app.delete('/api/providers/:id', requireOwnerSession, (req, res) => {
+  app.delete('/api/providers/:id', requireOwnerSession, async (req, res) => {
     const id = String(req.params.id || '');
     const removed = removeCustomOpenAIProvider(id);
     if (!removed) {
       res.status(404).json({ error: 'Custom provider not found.' });
       return;
     }
-    res.json({ models: getAvailableModels() });
+    await discoverAllProviderModels();
+    res.json({
+      models: getAvailableModels(),
+      providers: getProviderDiagnostics(),
+      recommendedDefaultModelId: getRecommendedDefaultModelId(),
+      lastDiscoveryAt: getLastDiscoveryAt(),
+    });
   });
 
   app.put('/api/providers/order', requireOwnerSession, (req, res) => {
     const order = Array.isArray(req.body?.order) ? req.body.order : [];
     setFallbackOrder(order);
-    res.json({ models: getAvailableModels() });
+    res.json({
+      models: getAvailableModels(),
+      providers: getProviderDiagnostics(),
+      recommendedDefaultModelId: getRecommendedDefaultModelId(),
+      lastDiscoveryAt: getLastDiscoveryAt(),
+    });
   });
 
   app.post('/api/providers/video', requireOwnerSession, async (req, res) => {
@@ -274,10 +302,12 @@ async function startServer() {
       return;
     }
 
+    const requestedModel =
+      typeof body.model === 'string' && body.model.length <= 140 ? body.model.trim() : '';
     const preferredModel =
-      typeof body.model === 'string' && body.model.length <= 140
-        ? body.model.trim()
-        : 'gemini-4-hydrogen';
+      requestedModel && requestedModel !== 'gemini-4-hydrogen'
+        ? requestedModel
+        : getRecommendedDefaultModelId();
 
     const rawHistory: unknown[] = Array.isArray(body.history) ? body.history : [];
     const history = rawHistory
@@ -1022,6 +1052,21 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SENTINEL v2 server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'dev'})`);
+    // Probe provider list-models endpoints on startup to pick working defaults automatically
+    void discoverAllProviderModels()
+      .then((snap) => {
+        const geminiDiag = snap.providers.find((p) => p.provider === 'gemini');
+        console.log(
+          `[SENTINEL Models] Startup discovery complete — default: ${snap.recommendedDefaultModelId} | Gemini: ${
+            geminiDiag?.status === 'ok'
+              ? `OK (${geminiDiag.workingDefaultModels.join(', ')})`
+              : geminiDiag?.errorMessage || geminiDiag?.status
+          }`
+        );
+      })
+      .catch((err) => {
+        console.warn('[SENTINEL Models] Startup model discovery error:', err);
+      });
   });
 }
 

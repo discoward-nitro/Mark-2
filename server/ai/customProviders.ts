@@ -9,7 +9,12 @@
  * - Gemini API key stays strictly in process.env.GEMINI_API_KEY (never editable via UI).
  */
 import crypto from 'node:crypto';
-import type { AvailableModelOption, ProviderHealth, VideoProviderStatus } from '../../shared/phases.ts';
+import type {
+  AvailableModelOption,
+  ProviderErrorCode,
+  ProviderHealth,
+  VideoProviderStatus,
+} from '../../shared/phases.ts';
 import { assertSafePublicUrl } from '../research/ssrfGuard.ts';
 
 interface EncryptedBlob {
@@ -94,14 +99,61 @@ export function recordProviderHealth(
   });
 }
 
-export function getProviderHealth(providerId: string, available: boolean): ProviderHealth {
+export function getProviderHealth(
+  providerId: string,
+  available: boolean,
+  missingKeyMessage?: string
+): ProviderHealth {
+  const recorded = healthMap.get(providerId);
   if (!available) {
-    return { status: 'unconfigured' };
+    if (recorded && recorded.lastError) return recorded;
+    return {
+      status: 'unconfigured',
+      errorCode: 'missing_key',
+      lastError: missingKeyMessage,
+    };
   }
-  return healthMap.get(providerId) ?? { status: 'healthy' };
+  return recorded ?? { status: 'healthy' };
 }
 
-export function formatFriendlyProviderError(err: unknown, providerLabel: string): {
+function extractCleanUpstreamMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  let cleaned = raw.trim();
+  // Try parsing JSON error envelopes from Google / OpenAI-compatible APIs
+  const jsonStart = cleaned.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(jsonStart)) as {
+        error?: { message?: string; status?: string; code?: number | string } | string;
+        message?: string;
+      };
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        cleaned = parsed.error.trim();
+      } else if (parsed?.error && typeof parsed.error === 'object' && parsed.error.message) {
+        cleaned = parsed.error.status
+          ? `${parsed.error.status}: ${parsed.error.message}`
+          : parsed.error.message;
+      } else if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        cleaned = parsed.message.trim();
+      }
+    } catch {
+      // Keep original text
+    }
+  }
+  // Scrub any accidental API key values from echoed error strings
+  cleaned = cleaned
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/sk-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/gsk_[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/key=[0-9A-Za-z_-]{12,}/gi, 'key=[REDACTED]');
+  return cleaned.slice(0, 260);
+}
+
+export function formatFriendlyProviderError(
+  err: unknown,
+  providerLabel: string
+): {
+  errorCode: ProviderErrorCode;
   friendlyMessage: string;
   statusCode?: number;
 } {
@@ -110,35 +162,88 @@ export function formatFriendlyProviderError(err: unknown, providerLabel: string)
       (err as { code?: number })?.code ??
       0
   );
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const detail = extractCleanUpstreamMessage(err);
 
-  if (status === 429 || /429|RESOURCE_EXHAUSTED|rate.?limit|quota/i.test(raw)) {
+  if (/not configured|missing.*(api.?key|key)|no api key|GEMINI_API_KEY is not/i.test(raw)) {
     return {
-      statusCode: 429,
-      friendlyMessage: `${providerLabel} hit its free rate limit or daily quota (429). Wait a moment or let SENTINEL switch to your next fallback provider.`,
+      errorCode: 'missing_key',
+      statusCode: status || undefined,
+      friendlyMessage: `${providerLabel} — Missing API key: ${detail || 'API key is not configured on the server.'}`,
     };
   }
+
+  // Check region/location restrictions BEFORE generic 400/403 invalid-key checks
+  if (
+    /user location is not supported|location is not supported|region.*not supported|country.*not supported|unsupported_country_region_territory|not available in your (country|region)/i.test(
+      raw
+    )
+  ) {
+    return {
+      errorCode: 'region_not_supported',
+      statusCode: status || 400,
+      friendlyMessage: `${providerLabel} — Region not supported (${status || 400}): ${detail}`,
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /API_KEY_INVALID|API key not valid|invalid_api_key|incorrect api key|invalid.*api.?key|PERMISSION_DENIED|unauthorized|authentication failed/i.test(
+      raw
+    )
+  ) {
+    return {
+      errorCode: 'invalid_key',
+      statusCode: status || 401,
+      friendlyMessage: `${providerLabel} — Invalid API key (${status || 401}): ${detail}`,
+    };
+  }
+
+  if (
+    status === 404 ||
+    /NOT_FOUND|model.*not found|is not found for API version|does not exist|not supported for generateContent|model_not_found|invalid model/i.test(
+      raw
+    )
+  ) {
+    return {
+      errorCode: 'model_not_found',
+      statusCode: status || 404,
+      friendlyMessage: `${providerLabel} — Model not found (${status || 404}): ${detail}`,
+    };
+  }
+
+  if (
+    status === 429 ||
+    /429|RESOURCE_EXHAUSTED|insufficient_quota|exceeded.*quota|rate.?limit|quota/i.test(raw)
+  ) {
+    return {
+      errorCode: 'quota',
+      statusCode: 429,
+      friendlyMessage: `${providerLabel} — Quota / rate limit exceeded (429): ${detail}`,
+    };
+  }
+
   if (status === 503 || status === 502 || status === 504 || /503|UNAVAILABLE|OVERLOADED/i.test(raw)) {
     return {
+      errorCode: 'overloaded',
       statusCode: status || 503,
-      friendlyMessage: `${providerLabel} is temporarily overloaded (503). Automatic fallback handles this when another model is ready.`,
+      friendlyMessage: `${providerLabel} — Temporarily overloaded (${status || 503}): ${detail}`,
     };
   }
-  if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|unauthorized/i.test(raw)) {
+
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|AbortError|timed out/i.test(raw)) {
     return {
-      statusCode: status || 401,
-      friendlyMessage: `${providerLabel} rejected the API key or permissions (${status || 401}). Check the configured key.`,
+      errorCode: 'network_error',
+      statusCode: status || undefined,
+      friendlyMessage: `${providerLabel} — Connection error: ${detail}`,
     };
   }
-  if (status === 404 || /NOT_FOUND|model.*not found/i.test(raw)) {
-    return {
-      statusCode: 404,
-      friendlyMessage: `${providerLabel} could not find the requested model name (404). Verify the model ID.`,
-    };
-  }
+
   return {
+    errorCode: 'error',
     statusCode: status || undefined,
-    friendlyMessage: `${providerLabel} returned an error: ${raw.slice(0, 180)}`,
+    friendlyMessage: `${providerLabel} — Error${status ? ` (${status})` : ''}: ${detail || 'Unknown provider error.'}`,
   };
 }
 

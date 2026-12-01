@@ -77,7 +77,7 @@ export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   speechRate: 1.0,
   memoryAutoSave: 'ask',
   autoMemory: false,
-  preferredModel: 'gemini-4-hydrogen',
+  preferredModel: 'gemini-3.5-flash-lite',
 };
 
 export function buildSystemInstruction(

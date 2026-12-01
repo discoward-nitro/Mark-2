@@ -9,7 +9,12 @@ import { GoogleGenAI, Type, type Content, type Part } from '@google/genai';
 import crypto from 'node:crypto';
 import { inspectMemorySafety } from '../../shared/memoryGuard.ts';
 import type { ProposedPhoneAction } from '../../shared/phoneActions.ts';
-import type { AvailableModelOption, MemoryCategory } from '../../shared/phases.ts';
+import type {
+  AvailableModelOption,
+  MemoryCategory,
+  ProviderDiagnostic,
+  ProviderErrorCode,
+} from '../../shared/phases.ts';
 import type { LimitProofConfig } from '../../shared/policy.ts';
 import { AGENT_LOOP_LIMITS, type PlanStep } from '../../shared/tasks.ts';
 import {
@@ -128,6 +133,595 @@ function getGeminiClient(): GoogleGenAI | null {
   return cachedGeminiClient;
 }
 
+export const GEMINI_DEFAULT_MODELS: Array<{ id: string; label: string; description: string }> = [
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
+    description: 'Primary fast free-tier Gemini model with function calling & vision.',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite',
+    description: 'Lightweight Gemini free-tier fallback for speed & tool calling.',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash Lite',
+    description: 'Stable lightweight Gemini 2.5 free-tier fallback.',
+  },
+  {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
+    description: 'Capable Gemini 2.5 Flash fallback with full tool calling & vision.',
+  },
+];
+
+// Cached provider discovery state populated at startup and refreshed on Settings > Models
+const verifiedModelMap = new Map<string, boolean>();
+let cachedProviderDiagnostics: ProviderDiagnostic[] = [];
+let discoveredExtraGeminiModels: string[] = [];
+let lastDiscoveryAt = 0;
+let activeDiscoveryPromise: Promise<ProviderDiscoverySnapshot> | null = null;
+
+export interface ProviderDiscoverySnapshot {
+  models: AvailableModelOption[];
+  providers: ProviderDiagnostic[];
+  recommendedDefaultModelId: string;
+  lastDiscoveryAt: number;
+}
+
+function isUsableGeminiTextModel(id: string, supportedActions?: string[]): boolean {
+  const lower = id.toLowerCase();
+  if (!lower.startsWith('gemini-')) return false;
+  if (/(embedding|imagen|veo|lyria|tts|transcribe|live|aqa|robotics|computer-use|image)/i.test(lower)) {
+    return false;
+  }
+  if (Array.isArray(supportedActions) && supportedActions.length > 0) {
+    return supportedActions.some((a) => /generateContent/i.test(a));
+  }
+  return true;
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 10_000
+): Promise<{ ok: boolean; status: number; data: unknown; rawText: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    const rawText = await res.text().catch(() => '');
+    let data: unknown = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data, rawText };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractOpenAIModelIds(data: unknown): string[] {
+  if (!data || typeof data !== 'object') return [];
+  const obj = data as { data?: Array<{ id?: string }>; models?: Array<{ name?: string; id?: string }> };
+  if (Array.isArray(obj.data)) {
+    return obj.data
+      .map((item) => (typeof item?.id === 'string' ? item.id.trim() : ''))
+      .filter(Boolean);
+  }
+  if (Array.isArray(obj.models)) {
+    return obj.models
+      .map((item) =>
+        typeof item?.name === 'string'
+          ? item.name.trim()
+          : typeof item?.id === 'string'
+            ? item.id.trim()
+            : ''
+      )
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function makeHttpError(status: number, rawText: string): Error & { status: number } {
+  const err = new Error(rawText || `HTTP ${status}`) as Error & { status: number };
+  err.status = status;
+  return err;
+}
+
+async function discoverGeminiProvider(): Promise<ProviderDiagnostic> {
+  const now = Date.now();
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    const msg = 'Missing key: GEMINI_API_KEY is not set in Settings > Secrets.';
+    discoveredExtraGeminiModels = [];
+    for (const def of GEMINI_DEFAULT_MODELS) {
+      verifiedModelMap.set(def.id, false);
+      recordProviderHealth(def.id, {
+        status: 'unconfigured',
+        errorCode: 'missing_key',
+        lastError: msg,
+      });
+    }
+    return {
+      providerId: 'gemini',
+      provider: 'gemini',
+      label: 'Google Gemini',
+      configured: false,
+      status: 'missing_key',
+      errorCode: 'missing_key',
+      errorMessage: msg,
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const ai = getGeminiClient()!;
+    const pager = await Promise.race([
+      ai.models.list({ config: { pageSize: 100 } }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Gemini list-models timed out after 12s.')), 12_000)
+      ),
+    ]);
+
+    const discoveredSet = new Set<string>();
+    let count = 0;
+    for await (const m of pager) {
+      const bareId = String(m.name || '')
+        .replace(/^models\//, '')
+        .trim();
+      if (bareId && isUsableGeminiTextModel(bareId, m.supportedActions)) {
+        discoveredSet.add(bareId);
+      }
+      count += 1;
+      if (count >= 200) break;
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const discoveredModels = Array.from(discoveredSet);
+    const workingDefaults: string[] = [];
+
+    for (const def of GEMINI_DEFAULT_MODELS) {
+      const works = discoveredSet.has(def.id);
+      verifiedModelMap.set(def.id, works);
+      if (works) {
+        workingDefaults.push(def.id);
+        recordProviderHealth(def.id, {
+          status: 'healthy',
+          errorCode: undefined,
+          lastError: undefined,
+          lastStatusCode: 200,
+          lastLatencyMs: latencyMs,
+        });
+      } else {
+        recordProviderHealth(def.id, {
+          status: 'degraded',
+          errorCode: 'model_not_found',
+          lastStatusCode: 404,
+          lastError: `Model not found: "${def.id}" was not returned by Gemini list-models for this API key.`,
+          lastLatencyMs: latencyMs,
+        });
+      }
+    }
+
+    // If none of the 4 preferred defaults were returned, surface the best working Flash models from the key
+    if (workingDefaults.length === 0) {
+      const rankedExtras = discoveredModels
+        .filter((id) => /flash/i.test(id))
+        .concat(discoveredModels.filter((id) => !/flash/i.test(id)))
+        .slice(0, 4);
+      discoveredExtraGeminiModels = rankedExtras;
+      for (const extraId of rankedExtras) {
+        verifiedModelMap.set(extraId, true);
+        recordProviderHealth(extraId, {
+          status: 'healthy',
+          errorCode: undefined,
+          lastError: undefined,
+          lastStatusCode: 200,
+          lastLatencyMs: latencyMs,
+        });
+      }
+    } else {
+      discoveredExtraGeminiModels = [];
+    }
+
+    const allWorkingCount = workingDefaults.length + discoveredExtraGeminiModels.length;
+    if (allWorkingCount === 0) {
+      const msg =
+        'Model not found: Gemini list-models succeeded, but no generateContent Gemini chat models are enabled on this API key.';
+      return {
+        providerId: 'gemini',
+        provider: 'gemini',
+        label: 'Google Gemini',
+        configured: true,
+        status: 'model_not_found',
+        errorCode: 'model_not_found',
+        errorMessage: msg,
+        discoveredModels,
+        workingDefaultModels: [],
+        checkedAt: Date.now(),
+        latencyMs,
+      };
+    }
+
+    return {
+      providerId: 'gemini',
+      provider: 'gemini',
+      label: 'Google Gemini',
+      configured: true,
+      status: 'ok',
+      errorCode: null,
+      errorMessage: null,
+      discoveredModels: discoveredModels.slice(0, 40),
+      workingDefaultModels:
+        workingDefaults.length > 0 ? workingDefaults : discoveredExtraGeminiModels,
+      checkedAt: Date.now(),
+      latencyMs,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const classified = formatFriendlyProviderError(err, 'Google Gemini');
+    discoveredExtraGeminiModels = [];
+    for (const def of GEMINI_DEFAULT_MODELS) {
+      verifiedModelMap.set(def.id, false);
+      recordProviderHealth(def.id, {
+        status: classified.errorCode === 'quota' ? 'cooldown' : 'degraded',
+        errorCode: classified.errorCode,
+        lastStatusCode: classified.statusCode,
+        lastError: classified.friendlyMessage,
+        lastLatencyMs: latencyMs,
+      });
+    }
+    return {
+      providerId: 'gemini',
+      provider: 'gemini',
+      label: 'Google Gemini',
+      configured: true,
+      status: classified.errorCode,
+      errorCode: classified.errorCode,
+      errorMessage: classified.friendlyMessage,
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: Date.now(),
+      latencyMs,
+    };
+  }
+}
+
+async function discoverOpenAIStyleProvider(opts: {
+  providerId: string;
+  modelOptionId: string;
+  provider: 'groq' | 'openrouter' | 'ollama' | 'custom';
+  label: string;
+  configured: boolean;
+  missingKeyMessage: string;
+  modelsUrl: string;
+  authCheckUrl?: string;
+  apiKey?: string;
+  configuredModel: string;
+}): Promise<ProviderDiagnostic> {
+  const now = Date.now();
+  if (!opts.configured) {
+    verifiedModelMap.set(opts.modelOptionId, false);
+    recordProviderHealth(opts.modelOptionId, {
+      status: 'unconfigured',
+      errorCode: 'missing_key',
+      lastError: opts.missingKeyMessage,
+    });
+    return {
+      providerId: opts.providerId,
+      provider: opts.provider,
+      label: opts.label,
+      configured: false,
+      status: 'missing_key',
+      errorCode: 'missing_key',
+      errorMessage: opts.missingKeyMessage,
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    };
+  }
+
+  const startedAt = Date.now();
+  const headers: Record<string, string> = {};
+  if (opts.apiKey) {
+    headers.Authorization = `Bearer ${opts.apiKey}`;
+  }
+
+  try {
+    if (opts.authCheckUrl && opts.apiKey) {
+      const authRes = await fetchJsonWithTimeout(opts.authCheckUrl, headers, 8_000);
+      if (!authRes.ok) {
+        throw makeHttpError(authRes.status, authRes.rawText);
+      }
+    }
+
+    const res = await fetchJsonWithTimeout(opts.modelsUrl, headers, 10_000);
+    const latencyMs = Date.now() - startedAt;
+    if (!res.ok) {
+      throw makeHttpError(res.status, res.rawText);
+    }
+
+    const discovered = extractOpenAIModelIds(res.data);
+    const targetClean = opts.configuredModel.trim();
+    const matched =
+      discovered.length === 0
+        ? true
+        : discovered.some(
+            (id) =>
+              id === targetClean ||
+              id.toLowerCase() === targetClean.toLowerCase() ||
+              (opts.provider === 'ollama' && id.split(':')[0] === targetClean.split(':')[0])
+          );
+
+    if (!matched) {
+      const msg = `${opts.label} — Model not found: "${targetClean}" was not returned by ${opts.label}'s list-models endpoint.`;
+      verifiedModelMap.set(opts.modelOptionId, false);
+      recordProviderHealth(opts.modelOptionId, {
+        status: 'degraded',
+        errorCode: 'model_not_found',
+        lastStatusCode: 404,
+        lastError: msg,
+        lastLatencyMs: latencyMs,
+      });
+      return {
+        providerId: opts.providerId,
+        provider: opts.provider,
+        label: opts.label,
+        configured: true,
+        status: 'model_not_found',
+        errorCode: 'model_not_found',
+        errorMessage: msg,
+        discoveredModels: discovered.slice(0, 30),
+        workingDefaultModels: [],
+        checkedAt: Date.now(),
+        latencyMs,
+      };
+    }
+
+    verifiedModelMap.set(opts.modelOptionId, true);
+    recordProviderHealth(opts.modelOptionId, {
+      status: 'healthy',
+      errorCode: undefined,
+      lastError: undefined,
+      lastStatusCode: 200,
+      lastLatencyMs: latencyMs,
+    });
+    return {
+      providerId: opts.providerId,
+      provider: opts.provider,
+      label: opts.label,
+      configured: true,
+      status: 'ok',
+      errorCode: null,
+      errorMessage: null,
+      discoveredModels: discovered.slice(0, 30),
+      workingDefaultModels: [targetClean],
+      checkedAt: Date.now(),
+      latencyMs,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const classified = formatFriendlyProviderError(err, opts.label);
+    verifiedModelMap.set(opts.modelOptionId, false);
+    recordProviderHealth(opts.modelOptionId, {
+      status: classified.errorCode === 'quota' ? 'cooldown' : 'degraded',
+      errorCode: classified.errorCode,
+      lastStatusCode: classified.statusCode,
+      lastError: classified.friendlyMessage,
+      lastLatencyMs: latencyMs,
+    });
+    return {
+      providerId: opts.providerId,
+      provider: opts.provider,
+      label: opts.label,
+      configured: true,
+      status: classified.errorCode,
+      errorCode: classified.errorCode,
+      errorMessage: classified.friendlyMessage,
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: Date.now(),
+      latencyMs,
+    };
+  }
+}
+
+export async function discoverAllProviderModels(): Promise<ProviderDiscoverySnapshot> {
+  if (activeDiscoveryPromise) {
+    return activeDiscoveryPromise;
+  }
+
+  activeDiscoveryPromise = (async () => {
+    const groqKey = process.env.GROQ_API_KEY?.trim();
+    const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+    const ollamaBase = (process.env.OLLAMA_BASE_URL?.trim() || '').replace(/\/+$/, '');
+    const groqModel = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+    const openRouterModel =
+      process.env.OPENROUTER_MODEL?.trim() || 'meta-llama/llama-3.3-70b-instruct:free';
+    const ollamaModel = process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
+
+    const tasks: Array<Promise<ProviderDiagnostic>> = [
+      discoverGeminiProvider(),
+      discoverOpenAIStyleProvider({
+        providerId: 'groq',
+        modelOptionId: `groq:${groqModel}`,
+        provider: 'groq',
+        label: 'Groq',
+        configured: Boolean(groqKey),
+        missingKeyMessage: 'Missing key: GROQ_API_KEY is not set (optional free fallback).',
+        modelsUrl: 'https://api.groq.com/openai/v1/models',
+        apiKey: groqKey,
+        configuredModel: groqModel,
+      }),
+      discoverOpenAIStyleProvider({
+        providerId: 'openrouter',
+        modelOptionId: `openrouter:${openRouterModel}`,
+        provider: 'openrouter',
+        label: 'OpenRouter',
+        configured: Boolean(openRouterKey),
+        missingKeyMessage: 'Missing key: OPENROUTER_API_KEY is not set (optional free fallback).',
+        modelsUrl: 'https://openrouter.ai/api/v1/models',
+        authCheckUrl: 'https://openrouter.ai/api/v1/auth/key',
+        apiKey: openRouterKey,
+        configuredModel: openRouterModel,
+      }),
+      discoverOpenAIStyleProvider({
+        providerId: 'ollama',
+        modelOptionId: `ollama:${ollamaModel}`,
+        provider: 'ollama',
+        label: 'Ollama Local',
+        configured: Boolean(ollamaBase),
+        missingKeyMessage: 'Missing URL: OLLAMA_BASE_URL is not set (optional local model).',
+        modelsUrl: ollamaBase ? `${ollamaBase}/api/tags` : '',
+        configuredModel: ollamaModel,
+      }),
+    ];
+
+    for (const cp of getCustomProviders()) {
+      const normalizedBase = cp.baseUrl.replace(/\/chat\/completions$/i, '').replace(/\/+$/, '');
+      tasks.push(
+        discoverOpenAIStyleProvider({
+          providerId: cp.id,
+          modelOptionId: cp.id,
+          provider: 'custom',
+          label: cp.name,
+          configured: true,
+          missingKeyMessage: '',
+          modelsUrl: `${normalizedBase}/models`,
+          apiKey: getCustomProviderApiKey(cp) || undefined,
+          configuredModel: cp.model,
+        })
+      );
+    }
+
+    const diagnostics = await Promise.all(tasks);
+    cachedProviderDiagnostics = diagnostics;
+    lastDiscoveryAt = Date.now();
+
+    const recommended = getRecommendedDefaultModelId();
+    const geminiDiag = diagnostics.find((d) => d.provider === 'gemini');
+    emitRuntimeEvent(
+      'system',
+      `Model discovery finished: default=${recommended} | Gemini=${geminiDiag?.status ?? 'unknown'} (${geminiDiag?.workingDefaultModels.length ?? 0} working default(s)).`
+    );
+
+    return {
+      models: getAvailableModels(),
+      providers: cachedProviderDiagnostics,
+      recommendedDefaultModelId: recommended,
+      lastDiscoveryAt,
+    };
+  })();
+
+  try {
+    return await activeDiscoveryPromise;
+  } finally {
+    activeDiscoveryPromise = null;
+  }
+}
+
+export function getProviderDiagnostics(): ProviderDiagnostic[] {
+  if (cachedProviderDiagnostics.length > 0) {
+    return [...cachedProviderDiagnostics];
+  }
+  const now = Date.now();
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
+  const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY?.trim());
+  const hasOllama = Boolean(process.env.OLLAMA_BASE_URL?.trim());
+  return [
+    {
+      providerId: 'gemini',
+      provider: 'gemini',
+      label: 'Google Gemini',
+      configured: hasGemini,
+      status: hasGemini ? 'ok' : 'missing_key',
+      errorCode: hasGemini ? null : 'missing_key',
+      errorMessage: hasGemini ? null : 'Missing key: GEMINI_API_KEY is not set in Settings > Secrets.',
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    },
+    {
+      providerId: 'groq',
+      provider: 'groq',
+      label: 'Groq',
+      configured: hasGroq,
+      status: hasGroq ? 'ok' : 'missing_key',
+      errorCode: hasGroq ? null : 'missing_key',
+      errorMessage: hasGroq ? null : 'Missing key: GROQ_API_KEY is not set (optional free fallback).',
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    },
+    {
+      providerId: 'openrouter',
+      provider: 'openrouter',
+      label: 'OpenRouter',
+      configured: hasOpenRouter,
+      status: hasOpenRouter ? 'ok' : 'missing_key',
+      errorCode: hasOpenRouter ? null : 'missing_key',
+      errorMessage: hasOpenRouter
+        ? null
+        : 'Missing key: OPENROUTER_API_KEY is not set (optional free fallback).',
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    },
+    {
+      providerId: 'ollama',
+      provider: 'ollama',
+      label: 'Ollama Local',
+      configured: hasOllama,
+      status: hasOllama ? 'ok' : 'missing_key',
+      errorCode: hasOllama ? null : 'missing_key',
+      errorMessage: hasOllama ? null : 'Missing URL: OLLAMA_BASE_URL is not set (optional local model).',
+      discoveredModels: [],
+      workingDefaultModels: [],
+      checkedAt: now,
+    },
+  ];
+}
+
+export function getLastDiscoveryAt(): number {
+  return lastDiscoveryAt;
+}
+
+export function getRecommendedDefaultModelId(): string {
+  const models = getAvailableModels();
+  // 1. First verified working model in exact priority order (gemini-3.5-flash-lite -> 3.1-flash-lite -> 2.5-flash-lite -> 2.5-flash)
+  for (const def of GEMINI_DEFAULT_MODELS) {
+    const m = models.find((item) => item.id === def.id);
+    if (m?.available && m.verifiedWithKey) return m.id;
+  }
+  // 2. Any other verified working Gemini model discovered for this key
+  const otherVerifiedGemini = models.find(
+    (m) => m.provider === 'gemini' && m.available && m.verifiedWithKey
+  );
+  if (otherVerifiedGemini) return otherVerifiedGemini.id;
+  // 3. Any verified working fallback provider (Groq, OpenRouter, Ollama, Custom)
+  const verifiedOther = models.find((m) => m.available && m.verifiedWithKey);
+  if (verifiedOther) return verifiedOther.id;
+  // 4. First available model before discovery completes
+  const firstAvailable = models.find((m) => m.available);
+  return firstAvailable?.id ?? GEMINI_DEFAULT_MODELS[0].id;
+}
+
+function getWorkingGeminiModelIds(): string[] {
+  const defaultIds = GEMINI_DEFAULT_MODELS.map((m) => m.id);
+  const allCandidates = [...defaultIds, ...discoveredExtraGeminiModels];
+  if (lastDiscoveryAt === 0) return allCandidates;
+  const verified = allCandidates.filter((id) => verifiedModelMap.get(id) === true);
+  return verified.length > 0 ? verified : allCandidates;
+}
+
 export function getAvailableModels(): AvailableModelOption[] {
   const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
   const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
@@ -138,56 +732,80 @@ export function getAvailableModels(): AvailableModelOption[] {
   const openRouterModel = process.env.OPENROUTER_MODEL?.trim() || 'meta-llama/llama-3.3-70b-instruct:free';
   const ollamaModel = process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
 
-  const builtIns: AvailableModelOption[] = [
-    {
-      id: 'gemini-4-hydrogen',
-      label: 'Gemini 4 Flash',
+  const geminiMissingMsg = 'Missing key: GEMINI_API_KEY is not set in Settings > Secrets.';
+
+  const geminiBuiltIns: AvailableModelOption[] = GEMINI_DEFAULT_MODELS.map((def) => {
+    const verified = verifiedModelMap.has(def.id) ? verifiedModelMap.get(def.id) : undefined;
+    return {
+      id: def.id,
+      label: def.label,
       provider: 'gemini',
       tier: 'free',
-      available: hasGemini,
-      description: 'Fast everyday free-tier Gemini model with full function calling.',
-      modelName: 'gemini-4-hydrogen',
-      health: getProviderHealth('gemini-4-hydrogen', hasGemini),
-    },
-    {
-      id: 'gemini-3.1-flash-lite',
-      label: 'Gemini 3.1 Flash Lite',
-      provider: 'gemini',
-      tier: 'free',
-      available: hasGemini,
-      description: 'Ultra-lightweight Gemini free-tier fallback for speed & tool calling.',
-      modelName: 'gemini-3.1-flash-lite',
-      health: getProviderHealth('gemini-3.1-flash-lite', hasGemini),
-    },
+      available: hasGemini && verified !== false,
+      verifiedWithKey: verified,
+      description: def.description,
+      modelName: def.id,
+      health: getProviderHealth(def.id, hasGemini, geminiMissingMsg),
+    };
+  });
+
+  const extraGeminiOptions: AvailableModelOption[] = discoveredExtraGeminiModels.map((id) => ({
+    id,
+    label: `Gemini (${id})`,
+    provider: 'gemini',
+    tier: 'free',
+    available: hasGemini,
+    verifiedWithKey: true,
+    description: 'Discovered working Gemini model on your API key.',
+    modelName: id,
+    health: getProviderHealth(id, hasGemini, geminiMissingMsg),
+  }));
+
+  const otherBuiltIns: AvailableModelOption[] = [
     {
       id: `groq:${groqModel}`,
       label: `Groq (${groqModel})`,
       provider: 'groq',
       tier: 'free',
-      available: hasGroq,
+      available: hasGroq && verifiedModelMap.get(`groq:${groqModel}`) !== false,
+      verifiedWithKey: verifiedModelMap.get(`groq:${groqModel}`),
       description: 'Optional free-tier OpenAI-compatible fallback via GROQ_API_KEY.',
       modelName: groqModel,
-      health: getProviderHealth(`groq:${groqModel}`, hasGroq),
+      health: getProviderHealth(
+        `groq:${groqModel}`,
+        hasGroq,
+        'Missing key: GROQ_API_KEY is not set (optional free fallback).'
+      ),
     },
     {
       id: `openrouter:${openRouterModel}`,
       label: 'OpenRouter Free',
       provider: 'openrouter',
       tier: 'free',
-      available: hasOpenRouter,
+      available: hasOpenRouter && verifiedModelMap.get(`openrouter:${openRouterModel}`) !== false,
+      verifiedWithKey: verifiedModelMap.get(`openrouter:${openRouterModel}`),
       description: 'Optional free OpenRouter route via OPENROUTER_API_KEY.',
       modelName: openRouterModel,
-      health: getProviderHealth(`openrouter:${openRouterModel}`, hasOpenRouter),
+      health: getProviderHealth(
+        `openrouter:${openRouterModel}`,
+        hasOpenRouter,
+        'Missing key: OPENROUTER_API_KEY is not set (optional free fallback).'
+      ),
     },
     {
       id: `ollama:${ollamaModel}`,
       label: `Ollama Local (${ollamaModel})`,
       provider: 'ollama',
       tier: 'local',
-      available: hasOllama,
+      available: hasOllama && verifiedModelMap.get(`ollama:${ollamaModel}`) !== false,
+      verifiedWithKey: verifiedModelMap.get(`ollama:${ollamaModel}`),
       description: 'Optional local private model via OLLAMA_BASE_URL.',
       modelName: ollamaModel,
-      health: getProviderHealth(`ollama:${ollamaModel}`, hasOllama),
+      health: getProviderHealth(
+        `ollama:${ollamaModel}`,
+        hasOllama,
+        'Missing URL: OLLAMA_BASE_URL is not set (optional local model).'
+      ),
     },
   ];
 
@@ -196,7 +814,8 @@ export function getAvailableModels(): AvailableModelOption[] {
     label: `${cp.name} (${cp.model})`,
     provider: 'custom',
     tier: 'free',
-    available: true,
+    available: verifiedModelMap.get(cp.id) !== false,
+    verifiedWithKey: verifiedModelMap.get(cp.id),
     isCustom: true,
     baseUrl: cp.baseUrl,
     modelName: cp.model,
@@ -205,18 +824,22 @@ export function getAvailableModels(): AvailableModelOption[] {
     health: getProviderHealth(cp.id, true),
   }));
 
-  return applyProviderOrder([...builtIns, ...customs]);
+  return applyProviderOrder([...geminiBuiltIns, ...extraGeminiOptions, ...otherBuiltIns, ...customs]);
+}
+
+function isFallbackableProviderError(errorCode: ProviderErrorCode): boolean {
+  return (
+    errorCode === 'quota' ||
+    errorCode === 'overloaded' ||
+    errorCode === 'model_not_found' ||
+    errorCode === 'network_error' ||
+    errorCode === 'region_not_supported'
+  );
 }
 
 function isRetryableProviderError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
-  if (status && [429, 500, 502, 503, 504].includes(Number(status))) {
-    return true;
-  }
-  return /(429|503|502|504|RESOURCE_EXHAUSTED|UNAVAILABLE|OVERLOADED|rate.?limit|quota|temporarily unavailable|fetch failed|ECONNREFUSED|ETIMEDOUT)/i.test(
-    msg
-  );
+  const { errorCode } = formatFriendlyProviderError(err, 'Provider');
+  return isFallbackableProviderError(errorCode);
 }
 
 /**
@@ -559,18 +1182,30 @@ function buildFallbackChain(
   preferredModelId: string,
   preferLightModel = false
 ): AvailableModelOption[] {
-  const available = getAvailableModels().filter((m) => m.available);
+  const all = getAvailableModels();
+  const available = all.filter((m) => m.available);
   if (available.length === 0) return [];
 
-  const targetId = preferLightModel ? 'gemini-3.1-flash-lite' : preferredModelId;
+  const recommendedId = getRecommendedDefaultModelId();
+  const lightCandidate = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'].find(
+    (id) => available.some((m) => m.id === id)
+  );
+
+  const requestedId =
+    !preferredModelId || preferredModelId === 'gemini-4-hydrogen'
+      ? recommendedId
+      : preferredModelId;
+
+  const targetId = preferLightModel && lightCandidate ? lightCandidate : requestedId;
   const chosen = available.find((m) => m.id === targetId);
   const rest = available.filter((m) => m.id !== targetId);
   const ordered = chosen ? [chosen, ...rest] : available;
 
-  // Move any open-circuit providers to the end so healthy fallbacks run first
-  const healthyFirst = ordered.filter((m) => !isCircuitOpen(m.id));
+  // Prioritize verified working models first, then move open-circuit providers to the end
+  const verifiedHealthy = ordered.filter((m) => m.verifiedWithKey === true && !isCircuitOpen(m.id));
+  const otherHealthy = ordered.filter((m) => m.verifiedWithKey !== true && !isCircuitOpen(m.id));
   const openCircuit = ordered.filter((m) => isCircuitOpen(m.id));
-  return [...healthyFirst, ...openCircuit];
+  return [...verifiedHealthy, ...otherHealthy, ...openCircuit];
 }
 
 export async function* streamChatWithFallback(
@@ -578,6 +1213,11 @@ export async function* streamChatWithFallback(
 ): AsyncGenerator<StreamEvent, void, unknown> {
   recordMetric('chatRequests');
   const limitProof = params.limitProof;
+
+  // Ensure initial provider list-models discovery has run at least once
+  if (lastDiscoveryAt === 0) {
+    await discoverAllProviderModels();
+  }
 
   // 1. Response Cache Check (Wave A & C Limit-Proof — 0 quota for repeated safe prompts)
   const canCache =
@@ -625,25 +1265,21 @@ export async function* streamChatWithFallback(
 
   const chain = buildFallbackChain(params.preferredModel, useLightFirst);
   if (chain.length === 0) {
-    if (limitProof?.enabled && limitProof.localBrainFallback) {
-      recordMetric('localBrainFallbacks');
-      yield {
-        type: 'meta',
-        modelId: 'local-brain',
-        modelLabel: 'Local Brain Fallback',
-        provider: 'local',
-        localFallback: true,
-      };
-      yield { type: 'chunk', text: buildLocalBrainFallbackReply(params) };
-      yield { type: 'done' };
-      return;
-    }
+    // Surface the real per-provider errors from discovery instead of masking them
+    const realReasons = getProviderDiagnostics()
+      .filter((d) => d.errorMessage)
+      .map((d) => d.errorMessage)
+      .slice(0, 3);
     throw new Error(
-      'No AI provider is configured. Set GEMINI_API_KEY in Settings > Secrets or add a free provider in Settings > Models.'
+      realReasons.length > 0
+        ? `No working AI model available. ${realReasons.join(' | ')}`
+        : 'Missing key: No AI provider is configured. Set GEMINI_API_KEY in Settings > Secrets or add a free provider in Settings > Models.'
     );
   }
 
   let lastFriendlyMessage = 'All configured AI providers failed.';
+  const failureSummaries: string[] = [];
+  const failureCodes: ProviderErrorCode[] = [];
   const primaryLabel = chain[0].label;
 
   for (let i = 0; i < chain.length; i += 1) {
@@ -798,43 +1434,47 @@ export async function* streamChatWithFallback(
 
       const friendly = formatFriendlyProviderError(err, candidate.label);
       lastFriendlyMessage = friendly.friendlyMessage;
+      failureSummaries.push(friendly.friendlyMessage);
+      failureCodes.push(friendly.errorCode);
       recordCircuitFailure(candidate.id, friendly.friendlyMessage);
       recordProviderHealth(candidate.id, {
-        status: friendly.statusCode === 429 ? 'cooldown' : 'degraded',
+        status: friendly.errorCode === 'quota' ? 'cooldown' : 'degraded',
+        errorCode: friendly.errorCode,
         lastError: friendly.friendlyMessage,
         lastStatusCode: friendly.statusCode,
         lastLatencyMs: Date.now() - startedAt,
       });
 
-      if (!emittedAnyOutput && isRetryableProviderError(err) && i < chain.length - 1) {
-        continue;
+      if (!emittedAnyOutput && i < chain.length - 1) {
+        const nextCandidate = chain[i + 1];
+        // Continue to next model on fallbackable errors, or if switching to a different provider
+        if (
+          isFallbackableProviderError(friendly.errorCode) ||
+          nextCandidate.provider !== candidate.provider
+        ) {
+          continue;
+        }
       }
 
-      // If all providers failed and Local Brain Fallback is enabled, deliver local reply instead of failing
-      if (!emittedAnyOutput && limitProof?.enabled && limitProof.localBrainFallback) {
-        recordMetric('localBrainFallbacks');
-        emitRuntimeEvent('chat', 'Activated Local Brain Fallback after upstream provider errors.');
-        yield {
-          type: 'meta',
-          modelId: 'local-brain',
-          modelLabel: 'Local Brain Fallback',
-          provider: 'local',
-          fallbackFrom: candidate.label,
-          localFallback: true,
-        };
-        yield { type: 'chunk', text: buildLocalBrainFallbackReply(params) };
-        yield { type: 'done' };
-        return;
-      }
-
-      throw new Error(friendly.friendlyMessage);
+      throw new Error(
+        failureSummaries.length > 1
+          ? Array.from(new Set(failureSummaries)).slice(0, 3).join(' | ')
+          : friendly.friendlyMessage
+      );
     } finally {
       cleanup();
     }
   }
 
-  if (limitProof?.enabled && limitProof.localBrainFallback) {
+  // Only invoke Local Brain Fallback if ALL failures were purely transient quota/overload/network issues;
+  // NEVER mask missing_key, invalid_key, model_not_found, or region_not_supported errors.
+  const allTransient =
+    failureCodes.length > 0 &&
+    failureCodes.every((c) => c === 'quota' || c === 'overloaded' || c === 'network_error');
+
+  if (allTransient && limitProof?.enabled && limitProof.localBrainFallback) {
     recordMetric('localBrainFallbacks');
+    emitRuntimeEvent('chat', `Activated Local Brain Fallback after transient errors: ${lastFriendlyMessage}`);
     yield {
       type: 'meta',
       modelId: 'local-brain',
@@ -842,22 +1482,33 @@ export async function* streamChatWithFallback(
       provider: 'local',
       localFallback: true,
     };
-    yield { type: 'chunk', text: buildLocalBrainFallbackReply(params) };
+    yield {
+      type: 'chunk',
+      text: `${buildLocalBrainFallbackReply(params)}\n\n_(Upstream detail: ${lastFriendlyMessage})_`,
+    };
     yield { type: 'done' };
     return;
   }
 
-  throw new Error(lastFriendlyMessage);
+  throw new Error(
+    failureSummaries.length > 1
+      ? Array.from(new Set(failureSummaries)).slice(0, 3).join(' | ')
+      : lastFriendlyMessage
+  );
 }
 
 // --- Structured JSON Helpers (Gemini Free Primary + Fallback) ---
 async function generateStructuredJson<T>(prompt: string, responseSchema: Record<string, unknown>): Promise<T> {
   const ai = getGeminiClient();
   if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new Error('Missing key: GEMINI_API_KEY is not configured on the server.');
   }
 
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  if (lastDiscoveryAt === 0) {
+    await discoverAllProviderModels();
+  }
+
+  const modelsToTry = getWorkingGeminiModelIds();
   let lastError: unknown;
 
   for (const model of modelsToTry) {
@@ -879,7 +1530,7 @@ async function generateStructuredJson<T>(prompt: string, responseSchema: Record<
     }
   }
 
-  throw new Error(formatFriendlyProviderError(lastError, 'Gemini').friendlyMessage);
+  throw new Error(formatFriendlyProviderError(lastError, 'Google Gemini').friendlyMessage);
 }
 
 export interface ExtractedMemoryCandidate {

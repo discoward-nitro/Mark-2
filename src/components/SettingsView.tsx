@@ -22,7 +22,12 @@ import {
 import type { ActivityKind, ActivityLogEntry } from '../../shared/activityLog';
 import { PHASE_FEATURE_FLAGS } from '../../shared/featureFlags';
 import type { MemoryAutoSaveMode, PersonaConfig } from '../../shared/persona';
-import type { AvailableModelOption, VideoProviderStatus } from '../../shared/phases';
+import type {
+  AvailableModelOption,
+  ProviderDiagnostic,
+  ProviderErrorCode,
+  VideoProviderStatus,
+} from '../../shared/phases';
 import type { VoiceOption } from '../hooks/useSpeech';
 import { ModeSwitcher } from './ModeSwitcher';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -33,6 +38,10 @@ interface SettingsViewProps {
   initialSubTab?: SettingsSubTab;
   persona: PersonaConfig;
   models: AvailableModelOption[];
+  providerDiagnostics: ProviderDiagnostic[];
+  recommendedDefaultModelId: string;
+  lastDiscoveryAt: number;
+  modelsLoading: boolean;
   videoProvider: VideoProviderStatus;
   activityLog: ActivityLogEntry[];
   sessionToken: string;
@@ -45,7 +54,7 @@ interface SettingsViewProps {
   onUpdatePersona: (next: PersonaConfig) => Promise<void> | void;
   onModelsUpdated: (models: AvailableModelOption[]) => void;
   onVideoProviderUpdated: (status: VideoProviderStatus) => void;
-  onRefreshModels: () => Promise<void>;
+  onRefreshModels: (forceRefresh?: boolean) => Promise<void>;
   onClearActivityLog: () => void;
   onTestVoice: () => void;
   onStopSpeaking: () => void;
@@ -71,16 +80,55 @@ const MEMORY_AUTO_SAVE_OPTIONS: Array<{
 
 const SPEECH_SPEEDS = [0.75, 0.9, 1.0, 1.15, 1.3, 1.5];
 
+function formatErrorCodeBadge(code?: ProviderErrorCode | 'ok' | null): {
+  text: string;
+  toneClass: string;
+} {
+  switch (code) {
+    case 'ok':
+      return { text: 'Working', toneClass: 'hud-accent-text' };
+    case 'missing_key':
+      return { text: 'Missing key', toneClass: 'text-slate-400' };
+    case 'invalid_key':
+      return { text: 'Invalid key', toneClass: 'text-red-300' };
+    case 'model_not_found':
+      return { text: 'Model not found', toneClass: 'text-rose-300' };
+    case 'quota':
+      return { text: 'Quota exceeded', toneClass: 'text-rose-300' };
+    case 'region_not_supported':
+      return { text: 'Region not supported', toneClass: 'text-red-300' };
+    case 'overloaded':
+      return { text: 'Overloaded (503)', toneClass: 'text-rose-300' };
+    case 'network_error':
+      return { text: 'Connection error', toneClass: 'text-rose-300' };
+    case 'error':
+      return { text: 'Provider error', toneClass: 'text-red-300' };
+    default:
+      return { text: 'Not checked', toneClass: 'text-slate-400' };
+  }
+}
+
 function healthLabel(model: AvailableModelOption): { text: string; toneClass: string } {
+  const errCode = model.health?.errorCode;
+  if (errCode) {
+    return formatErrorCodeBadge(errCode);
+  }
   const status = model.health?.status;
   if (!model.available || status === 'unconfigured') {
-    return { text: 'Not configured', toneClass: 'text-slate-500' };
+    return { text: 'Missing key', toneClass: 'text-slate-400' };
   }
   if (status === 'cooldown') {
-    return { text: 'Rate limited', toneClass: 'text-rose-300' };
+    return { text: 'Quota exceeded', toneClass: 'text-rose-300' };
   }
   if (status === 'degraded') {
     return { text: 'Degraded', toneClass: 'text-red-300' };
+  }
+  if (model.verifiedWithKey) {
+    const ms = model.health?.lastLatencyMs;
+    return {
+      text: ms ? `Works with key (${ms}ms)` : 'Works with key',
+      toneClass: 'hud-accent-text',
+    };
   }
   if (status === 'healthy') {
     const ms = model.health?.lastLatencyMs;
@@ -96,6 +144,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   initialSubTab = 'general',
   persona,
   models,
+  providerDiagnostics,
+  recommendedDefaultModelId,
+  lastDiscoveryAt,
+  modelsLoading,
   videoProvider,
   activityLog,
   sessionToken,
@@ -148,6 +200,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  // Automatically call each provider's list-models endpoint when opening Settings > Models
+  useEffect(() => {
+    if (subTab === 'models') {
+      void onRefreshModels(true);
+    }
+  }, [subTab, onRefreshModels]);
+
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -185,11 +244,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         throw new Error(data.error || 'Could not add custom provider.');
       }
       onModelsUpdated(data.models);
+      void onRefreshModels(false);
       setProvName('');
       setProvBaseUrl('');
       setProvModel('');
       setProvApiKey('');
-      setFeedback('Custom provider encrypted server-side and added to fallback list.');
+      setFeedback('Custom provider added and verified via list-models.');
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Failed to add provider.');
     } finally {
@@ -211,6 +271,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       };
       if (res.ok && data.models) {
         onModelsUpdated(data.models);
+        void onRefreshModels(false);
         setFeedback('Custom provider removed.');
       }
     } finally {
@@ -764,21 +825,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* ===================== SUB-TAB 2: MODELS & FALLBACK (STEP 9) ===================== */}
         {subTab === 'models' && (
           <div className="space-y-5">
+            {/* Live Provider Key & List-Models Discovery */}
+            <section className="hud-glass rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-white">
+                    Provider key check &amp; working models
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Calls each provider&apos;s <span className="font-mono text-slate-300">list-models</span>{' '}
+                    endpoint to verify what works with your API key and pick working defaults automatically.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                    <span className="text-slate-400">
+                      Auto-picked default:{' '}
+                      <span className="hud-accent-text">{recommendedDefaultModelId}</span>
+                    </span>
+                    {lastDiscoveryAt > 0 && (
+                      <span className="text-slate-500">
+                        · Checked {new Date(lastDiscoveryAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={modelsLoading}
+                  onClick={() => void onRefreshModels(true)}
+                  aria-label="Check provider models"
+                  className="min-h-[40px] px-3 rounded-xl hud-glass flex items-center gap-1.5 text-xs font-semibold text-slate-200 hover:text-white shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${modelsLoading ? 'animate-spin' : ''}`} />
+                  <span>{modelsLoading ? 'Checking…' : 'Check models'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {providerDiagnostics.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Checking provider list-models endpoints…
+                  </p>
+                ) : (
+                  providerDiagnostics.map((diag) => {
+                    const badge = formatErrorCodeBadge(diag.status);
+                    return (
+                      <div
+                        key={diag.providerId}
+                        className="rounded-xl border border-white/10 bg-black/35 p-3.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-white">{diag.label}</span>
+                            <span
+                              className={`text-[11px] font-mono px-2 py-0.5 rounded bg-black/50 border border-white/10 ${badge.toneClass}`}
+                            >
+                              {badge.text}
+                            </span>
+                          </div>
+                          {typeof diag.latencyMs === 'number' && (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {diag.latencyMs}ms
+                            </span>
+                          )}
+                        </div>
+
+                        {diag.errorMessage && (
+                          <p className="text-[11px] text-rose-200 bg-red-950/40 border border-red-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                            {diag.errorMessage}
+                          </p>
+                        )}
+
+                        {diag.workingDefaultModels.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[11px] text-slate-400">
+                              Working default models verified for your key:
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {diag.workingDefaultModels.map((id) => (
+                                <span
+                                  key={id}
+                                  className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--hud-accent-soft)] border border-[var(--hud-border-strong)] hud-accent-text"
+                                >
+                                  {id}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {diag.discoveredModels.length > 0 && (
+                          <details className="text-[11px] text-slate-400">
+                            <summary className="cursor-pointer hover:text-slate-200 select-none">
+                              All {diag.discoveredModels.length} model(s) returned by list-models
+                            </summary>
+                            <div className="mt-1.5 flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                              {diag.discoveredModels.map((id) => (
+                                <span
+                                  key={id}
+                                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-slate-300"
+                                >
+                                  {id}
+                                </span>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+
             <section className="hud-glass rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
                   <h2 className="text-base font-semibold text-white">Model fallback priority &amp; health</h2>
                   <p className="text-xs text-slate-400">
-                    Tap a ready model to set it as primary. Reorder rows to control automatic fallback order when a provider returns 429 or 503. Gemini API keys stay server-side in Secrets.
+                    Tap a working model to set it as primary. Reorder rows to control automatic fallback order when a provider returns 429, 404, or 503. Gemini API keys stay server-side in Secrets.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => void onRefreshModels()}
+                  disabled={modelsLoading}
+                  onClick={() => void onRefreshModels(true)}
                   aria-label="Refresh provider status"
-                  className="min-h-[40px] min-w-[40px] rounded-xl hud-glass flex items-center justify-center text-slate-300 hover:text-white shrink-0"
+                  className="min-h-[40px] min-w-[40px] rounded-xl hud-glass flex items-center justify-center text-slate-300 hover:text-white shrink-0 disabled:opacity-50"
                 >
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className={`w-4 h-4 ${modelsLoading ? 'animate-spin' : ''}`} />
                 </button>
               </div>
 
@@ -807,6 +981,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-[10px] font-mono text-slate-400">#{idx + 1}</span>
                             <span className="text-sm font-semibold text-white">{model.label}</span>
+                            {model.modelName && (
+                              <span className="text-[10px] font-mono text-slate-400">
+                                ({model.modelName})
+                              </span>
+                            )}
                             {selected && (
                               <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-black/45 hud-accent-text">
                                 Primary
@@ -856,7 +1035,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
 
                       {model.health?.lastError && (
-                        <p className="text-[11px] text-rose-200 bg-red-950/40 border border-red-500/25 rounded-lg px-2.5 py-1.5">
+                        <p className="text-[11px] text-rose-200 bg-red-950/40 border border-red-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
                           {model.health.lastError}
                         </p>
                       )}

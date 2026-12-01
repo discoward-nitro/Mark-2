@@ -146,7 +146,9 @@ function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): Pe
     memoryAutoSave,
     autoMemory: memoryAutoSave === 'auto',
     preferredModel:
-      typeof parsed.preferredModel === 'string' && parsed.preferredModel.trim()
+      typeof parsed.preferredModel === 'string' &&
+      parsed.preferredModel.trim() &&
+      parsed.preferredModel.trim() !== 'gemini-4-hydrogen'
         ? parsed.preferredModel.slice(0, 140)
         : DEFAULT_PERSONA_CONFIG.preferredModel,
   };

@@ -46,6 +46,7 @@ import type {
   Conversation,
   MemoryCategory,
   MemoryItem,
+  ProviderDiagnostic,
   VideoProviderStatus,
 } from '../shared/phases';
 import type {
@@ -164,12 +165,12 @@ type TabId =
 
 const FALLBACK_MODEL_OPTIONS: AvailableModelOption[] = [
   {
-    id: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Flash',
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
     provider: 'gemini',
     tier: 'free',
     available: true,
-    description: 'Fast everyday free-tier model with native tool calling.',
+    description: 'Primary fast free-tier Gemini model with function calling & vision.',
   },
   {
     id: 'gemini-3.1-flash-lite',
@@ -177,7 +178,23 @@ const FALLBACK_MODEL_OPTIONS: AvailableModelOption[] = [
     provider: 'gemini',
     tier: 'free',
     available: true,
-    description: 'Lightweight Gemini free-tier fallback.',
+    description: 'Lightweight Gemini free-tier fallback for speed & tool calling.',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash Lite',
+    provider: 'gemini',
+    tier: 'free',
+    available: true,
+    description: 'Stable lightweight Gemini 2.5 free-tier fallback.',
+  },
+  {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
+    provider: 'gemini',
+    tier: 'free',
+    available: true,
+    description: 'Capable Gemini 2.5 Flash fallback with full tool calling & vision.',
   },
 ];
 
@@ -226,6 +243,10 @@ export default function App() {
     return loaded.length > 0 ? loaded.sort((a, b) => b.updatedAt - a.updatedAt)[0].id : null;
   });
   const [models, setModels] = useState<AvailableModelOption[]>(FALLBACK_MODEL_OPTIONS);
+  const [providerDiagnostics, setProviderDiagnostics] = useState<ProviderDiagnostic[]>([]);
+  const [recommendedDefaultModelId, setRecommendedDefaultModelId] = useState<string>('gemini-3.5-flash-lite');
+  const [lastDiscoveryAt, setLastDiscoveryAt] = useState<number>(0);
+  const [modelsLoading, setModelsLoading] = useState<boolean>(false);
   const [videoProvider, setVideoProvider] = useState<VideoProviderStatus>(DEFAULT_VIDEO_PROVIDER);
 
   // --- Wave B/C/D Extended State ---
@@ -324,36 +345,69 @@ export default function App() {
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
-  // Fetch available server models & video provider status once unlocked
-  const refreshServerModels = useCallback(async () => {
-    if (!sessionToken) return;
-    try {
-      const res = await fetch('/api/models', {
-        headers: { Authorization: `Bearer ${sessionToken}` },
-      });
-      if (res.status === 401) {
-        setSessionToken(null);
-        return;
-      }
-      if (res.ok) {
-        const data = (await res.json()) as {
-          models?: AvailableModelOption[];
-          videoProvider?: VideoProviderStatus;
-        };
-        if (Array.isArray(data.models) && data.models.length > 0) {
-          setModels(data.models);
+  // Fetch available server models, provider list-models diagnostics & auto-pick working default
+  const refreshServerModels = useCallback(
+    async (forceRefresh = false) => {
+      if (!sessionToken) return;
+      setModelsLoading(true);
+      try {
+        const url = forceRefresh ? '/api/models?refresh=1' : '/api/models';
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        });
+        if (res.status === 401) {
+          setSessionToken(null);
+          return;
         }
-        if (data.videoProvider) {
-          setVideoProvider(data.videoProvider);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            models?: AvailableModelOption[];
+            providers?: ProviderDiagnostic[];
+            recommendedDefaultModelId?: string;
+            lastDiscoveryAt?: number;
+            videoProvider?: VideoProviderStatus;
+          };
+          if (Array.isArray(data.models) && data.models.length > 0) {
+            setModels(data.models);
+          }
+          if (Array.isArray(data.providers)) {
+            setProviderDiagnostics(data.providers);
+          }
+          if (typeof data.lastDiscoveryAt === 'number') {
+            setLastDiscoveryAt(data.lastDiscoveryAt);
+          }
+          if (typeof data.recommendedDefaultModelId === 'string' && data.recommendedDefaultModelId) {
+            const nextDefault = data.recommendedDefaultModelId;
+            setRecommendedDefaultModelId(nextDefault);
+            setPersona((prev) => {
+              const currentModel = data.models?.find((m) => m.id === prev.preferredModel);
+              const needsAutoPick =
+                !prev.preferredModel ||
+                prev.preferredModel === 'gemini-4-hydrogen' ||
+                !currentModel ||
+                !currentModel.available ||
+                currentModel.verifiedWithKey === false;
+              if (needsAutoPick && prev.preferredModel !== nextDefault) {
+                return { ...prev, preferredModel: nextDefault };
+              }
+              return prev;
+            });
+          }
+          if (data.videoProvider) {
+            setVideoProvider(data.videoProvider);
+          }
         }
+      } catch {
+        // Keep cached options when offline
+      } finally {
+        setModelsLoading(false);
       }
-    } catch {
-      // Keep cached options when offline
-    }
-  }, [sessionToken]);
+    },
+    [sessionToken]
+  );
 
   useEffect(() => {
-    void refreshServerModels();
+    void refreshServerModels(false);
   }, [refreshServerModels]);
 
   // Persist to LocalStorage automatically so offline mode always stays fresh
@@ -1872,6 +1926,10 @@ export default function App() {
               initialSubTab={settingsSubTab}
               persona={persona}
               models={models}
+              providerDiagnostics={providerDiagnostics}
+              recommendedDefaultModelId={recommendedDefaultModelId}
+              lastDiscoveryAt={lastDiscoveryAt}
+              modelsLoading={modelsLoading}
               videoProvider={videoProvider}
               activityLog={activityLog}
               sessionToken={sessionToken}

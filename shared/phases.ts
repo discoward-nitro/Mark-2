@@ -43,8 +43,19 @@ export interface Conversation {
   updatedAt: number;
 }
 
+export type ProviderErrorCode =
+  | 'missing_key'
+  | 'invalid_key'
+  | 'model_not_found'
+  | 'quota'
+  | 'region_not_supported'
+  | 'overloaded'
+  | 'network_error'
+  | 'error';
+
 export interface ProviderHealth {
   status: 'healthy' | 'degraded' | 'cooldown' | 'unconfigured';
+  errorCode?: ProviderErrorCode;
   lastError?: string;
   lastStatusCode?: number;
   lastCheckedAt?: number;
@@ -57,12 +68,27 @@ export interface AvailableModelOption {
   provider: 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'custom';
   tier: 'free' | 'local';
   available: boolean;
+  verifiedWithKey?: boolean;
   description: string;
   isCustom?: boolean;
   baseUrl?: string;
   modelName?: string;
   maskedKey?: string;
   health?: ProviderHealth;
+}
+
+export interface ProviderDiagnostic {
+  providerId: string;
+  provider: 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'custom';
+  label: string;
+  configured: boolean;
+  status: 'ok' | ProviderErrorCode;
+  errorCode: ProviderErrorCode | null;
+  errorMessage: string | null;
+  discoveredModels: string[];
+  workingDefaultModels: string[];
+  checkedAt: number;
+  latencyMs?: number;
 }
 
 export interface VideoProviderStatus {

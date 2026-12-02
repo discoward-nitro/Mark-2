@@ -22,14 +22,16 @@ export const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
     <div
       role="group"
       aria-label="Assistant style mode"
-      className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/40 border border-white/10"
+      className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/45 border border-white/10"
     >
       {MODES.map((item) => {
         const active = mode === item.id;
         const activeClasses =
           item.id === 'ultron'
-            ? 'bg-red-600/90 text-white shadow-[0_0_14px_rgba(239,68,68,0.4)]'
-            : 'bg-cyan-500/90 text-slate-950 shadow-[0_0_14px_rgba(34,211,238,0.35)]';
+            ? 'bg-[#FF1744] text-white shadow-[0_0_16px_rgba(255,23,68,0.45)]'
+            : item.id === 'jarvis'
+              ? 'bg-[#00B8FF] text-slate-950 shadow-[0_0_16px_rgba(0,184,255,0.45)]'
+              : 'bg-[#FFB300] text-slate-950 shadow-[0_0_16px_rgba(255,179,0,0.45)]';
 
         return (
           <button
@@ -39,7 +41,7 @@ export const ModeSwitcher: React.FC<ModeSwitcherProps> = ({
             aria-pressed={active}
             className={`${
               compact ? 'min-h-[38px] text-[11px]' : 'min-h-[44px] text-xs'
-            } px-2.5 rounded-lg font-semibold tracking-wide whitespace-nowrap transition-all ${
+            } px-2.5 rounded-lg font-display font-semibold tracking-wider whitespace-nowrap transition-all ${
               active ? activeClasses : 'text-slate-400 hover:text-slate-100 hover:bg-white/5'
             }`}
           >

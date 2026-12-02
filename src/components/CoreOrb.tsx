@@ -60,10 +60,6 @@ export const CoreOrb: React.FC<CoreOrbProps> = ({
           </div>
           <div className="text-[11px] text-slate-400 truncate">
             <span className="hud-accent-text font-medium">{activityLabel}</span>
-            <span className="mx-1.5 text-slate-600" aria-hidden="true">
-              ·
-            </span>
-            <span>{mode.toUpperCase()}</span>
           </div>
         </div>
 

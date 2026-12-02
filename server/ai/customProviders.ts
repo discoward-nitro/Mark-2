@@ -15,6 +15,7 @@ import type {
   ProviderHealth,
   VideoProviderStatus,
 } from '../../shared/phases.ts';
+import type { CustomTtsStatus } from '../../shared/workflows.ts';
 import { assertSafePublicUrl } from '../research/ssrfGuard.ts';
 
 interface EncryptedBlob {
@@ -39,6 +40,17 @@ interface StoredVideoProvider {
   model: string;
   encryptedKey: EncryptedBlob | null;
   maskedKey: string;
+  lastError?: string;
+}
+
+interface StoredTtsProvider {
+  name: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  encryptedKey: EncryptedBlob | null;
+  maskedKey: string;
+  usageCount: number;
   lastError?: string;
 }
 
@@ -86,6 +98,7 @@ const customProviders: StoredCustomProvider[] = [];
 let customOrderIds: string[] = [];
 const healthMap = new Map<string, ProviderHealth>();
 let videoProvider: StoredVideoProvider | null = null;
+let ttsProvider: StoredTtsProvider | null = null;
 
 export function recordProviderHealth(
   providerId: string,
@@ -479,3 +492,215 @@ export async function invokeExternalVideoProvider(prompt: string): Promise<{
     clearTimeout(timer);
   }
 }
+
+// --- Optional Custom OpenAI-Compatible TTS Provider (Part 2 Voice Studio) ---
+const MAX_TTS_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB cap
+
+export async function configureTtsProvider(input: {
+  name?: string;
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  voice: string;
+}): Promise<{ ok: true; status: CustomTtsStatus } | { ok: false; error: string }> {
+  const rawUrl = input.baseUrl.trim().replace(/\/+$/, '');
+  const model = input.model.trim().slice(0, 120);
+  const voice = input.voice.trim().slice(0, 100);
+  const name = (input.name?.trim() || 'Custom TTS API').slice(0, 60);
+  const apiKey = (input.apiKey ?? '').trim().slice(0, 400);
+
+  if (!rawUrl || !model || !voice) {
+    return { ok: false, error: 'Base URL, model ID, and voice name are required to enable Custom TTS.' };
+  }
+
+  const safety = await assertSafePublicUrl(rawUrl);
+  if (!safety.safe || !safety.normalizedUrl) {
+    return { ok: false, error: `TTS provider URL blocked: ${safety.reason || 'Must be a public http(s) URL.'}` };
+  }
+
+  // Keep previous encrypted key if user updated URL/model/voice without retyping key
+  const keepPrevKey = !apiKey && ttsProvider?.baseUrl === safety.normalizedUrl.replace(/\/+$/, '');
+  const prevUsage = ttsProvider?.usageCount ?? 0;
+
+  ttsProvider = {
+    name,
+    baseUrl: safety.normalizedUrl.replace(/\/+$/, ''),
+    model,
+    voice,
+    encryptedKey: apiKey
+      ? encryptSecret(apiKey)
+      : keepPrevKey
+        ? ttsProvider?.encryptedKey ?? null
+        : null,
+    maskedKey: apiKey
+      ? maskKey(apiKey)
+      : keepPrevKey
+        ? ttsProvider?.maskedKey ?? 'No key'
+        : 'No key',
+    usageCount: prevUsage,
+    lastError: undefined,
+  };
+
+  return { ok: true, status: getTtsProviderStatus() };
+}
+
+export function clearTtsProvider(): void {
+  ttsProvider = null;
+}
+
+export function getTtsProviderStatus(): CustomTtsStatus {
+  if (!ttsProvider) {
+    return {
+      configured: false,
+      name: '',
+      baseUrl: '',
+      model: '',
+      voice: '',
+      maskedKey: '',
+      usageCount: 0,
+    };
+  }
+  return {
+    configured: true,
+    name: ttsProvider.name,
+    baseUrl: ttsProvider.baseUrl,
+    model: ttsProvider.model,
+    voice: ttsProvider.voice,
+    maskedKey: ttsProvider.maskedKey,
+    usageCount: ttsProvider.usageCount,
+    lastError: ttsProvider.lastError,
+  };
+}
+
+export async function synthesizeCustomTts(input: {
+  text: string;
+  voiceOverride?: string;
+  speed?: number;
+}): Promise<
+  | { ok: true; audioBuffer: Buffer; contentType: string; usageCount: number }
+  | { ok: false; error: string; statusCode?: number }
+> {
+  if (!ttsProvider) {
+    return { ok: false, error: 'Custom TTS provider is not configured.', statusCode: 400 };
+  }
+
+  const cleanText = input.text.trim().slice(0, 1200);
+  if (!cleanText) {
+    return { ok: false, error: 'Text is empty.', statusCode: 400 };
+  }
+
+  const safety = await assertSafePublicUrl(ttsProvider.baseUrl);
+  if (!safety.safe || !safety.normalizedUrl) {
+    return { ok: false, error: safety.reason || 'Custom TTS URL blocked.', statusCode: 400 };
+  }
+
+  const normalizedBase = safety.normalizedUrl.replace(/\/+$/, '');
+  const endpoint = /\/audio\/speech$|\/speech$|\/tts$/i.test(normalizedBase)
+    ? normalizedBase
+    : `${normalizedBase}/audio/speech`;
+
+  const speed =
+    typeof input.speed === 'number' && Number.isFinite(input.speed)
+      ? Math.max(0.5, Math.min(2.0, input.speed))
+      : 1.0;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 18_000);
+
+  try {
+    const apiKey = decryptSecret(ttsProvider.encryptedKey);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'audio/mpeg, audio/wav, audio/ogg, audio/webm, application/octet-stream',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: ttsProvider.model,
+        voice: (input.voiceOverride?.trim() || ttsProvider.voice).slice(0, 100),
+        input: cleanText,
+        response_format: 'mp3',
+        speed,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const friendly = formatFriendlyProviderError(
+        Object.assign(new Error(errText || `HTTP ${res.status}`), { status: res.status }),
+        ttsProvider.name
+      );
+      ttsProvider.lastError = friendly.friendlyMessage;
+      return { ok: false, error: friendly.friendlyMessage, statusCode: res.status };
+    }
+
+    const contentType = res.headers.get('content-type') || 'audio/mpeg';
+    if (contentType.includes('application/json') || contentType.includes('text/')) {
+      const textErr = await res.text().catch(() => '');
+      const msg = `${ttsProvider.name} returned non-audio content (${contentType}): ${textErr.slice(0, 140)}`;
+      ttsProvider.lastError = msg;
+      return { ok: false, error: msg, statusCode: 502 };
+    }
+
+    const declaredLen = Number(res.headers.get('content-length') || 0);
+    if (declaredLen > MAX_TTS_AUDIO_BYTES) {
+      const msg = `${ttsProvider.name} returned audio larger than 6 MB limit.`;
+      ttsProvider.lastError = msg;
+      return { ok: false, error: msg, statusCode: 413 };
+    }
+
+    if (!res.body) {
+      ttsProvider.lastError = `${ttsProvider.name} returned empty audio stream.`;
+      return { ok: false, error: ttsProvider.lastError, statusCode: 502 };
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_TTS_AUDIO_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          const msg = `${ttsProvider.name} audio stream exceeded 6 MB cap.`;
+          ttsProvider.lastError = msg;
+          return { ok: false, error: msg, statusCode: 413 };
+        }
+        chunks.push(value);
+      }
+    }
+
+    const audioBuffer = Buffer.concat(chunks);
+    if (audioBuffer.length < 32) {
+      ttsProvider.lastError = `${ttsProvider.name} returned empty audio bytes.`;
+      return { ok: false, error: ttsProvider.lastError, statusCode: 502 };
+    }
+
+    ttsProvider.usageCount += 1;
+    ttsProvider.lastError = undefined;
+    return {
+      ok: true,
+      audioBuffer,
+      contentType: contentType.split(';')[0].trim() || 'audio/mpeg',
+      usageCount: ttsProvider.usageCount,
+    };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.name === 'AbortError'
+        ? `${ttsProvider.name} timed out (18s). Falling back to system voice.`
+        : formatFriendlyProviderError(err, ttsProvider.name).friendlyMessage;
+    ttsProvider.lastError = msg;
+    return { ok: false, error: msg, statusCode: 502 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

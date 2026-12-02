@@ -58,9 +58,16 @@ import {
   type ReplyEvaluation,
   type SystemSnapshot,
 } from '../../shared/policy';
-import { createPreinstalledSkills, sanitizeSkill, type Skill } from '../../shared/skills';
+import {
+  createPreinstalledSkills,
+  createSecurityAnalystSkill,
+  sanitizeSkill,
+  type Skill,
+} from '../../shared/skills';
 import type { NoteItem, ReminderItem } from '../../shared/tools';
+import type { GoalItem } from '../../shared/workflows';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import type { SerializedVoiceClipBackup } from './voiceStore';
 
 const STORAGE_KEYS = {
   memories: 'sentinel_memories_v1',
@@ -82,6 +89,7 @@ const STORAGE_KEYS = {
   promptVersions: 'sentinel_prompt_versions_v3',
   snapshots: 'sentinel_snapshots_v3',
   androidOptIn: 'sentinel_android_optin_v3',
+  goals: 'sentinel_goals_v4',
 } as const;
 
 export function makeSafeId(prefix: string): string {
@@ -128,6 +136,8 @@ function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): Pe
     enabled:
       typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_PERSONA_CONFIG.enabled,
     mode,
+    workMode: parsed.workMode ?? DEFAULT_PERSONA_CONFIG.workMode,
+    adaptiveStyle: parsed.adaptiveStyle ?? DEFAULT_PERSONA_CONFIG.adaptiveStyle,
     name:
       typeof parsed.name === 'string' && parsed.name.trim()
         ? parsed.name.slice(0, 60)
@@ -143,6 +153,24 @@ function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): Pe
     voiceName:
       typeof parsed.voiceName === 'string' ? parsed.voiceName.slice(0, 120) : '',
     speechRate,
+    voicePresets:
+      parsed.voicePresets && typeof parsed.voicePresets === 'object'
+        ? {
+            jarvis: {
+              ...DEFAULT_PERSONA_CONFIG.voicePresets!.jarvis,
+              ...(parsed.voicePresets.jarvis ?? {}),
+            },
+            mix: {
+              ...DEFAULT_PERSONA_CONFIG.voicePresets!.mix,
+              ...(parsed.voicePresets.mix ?? {}),
+            },
+            ultron: {
+              ...DEFAULT_PERSONA_CONFIG.voicePresets!.ultron,
+              ...(parsed.voicePresets.ultron ?? {}),
+            },
+          }
+        : DEFAULT_PERSONA_CONFIG.voicePresets,
+    voiceRightsConfirmed: Boolean(parsed.voiceRightsConfirmed),
     memoryAutoSave,
     autoMemory: memoryAutoSave === 'auto',
     preferredModel:
@@ -268,11 +296,17 @@ export function saveLocalReminders(reminders: ReminderItem[]): void {
 }
 
 export function loadLocalSkills(): Skill[] {
+  const SEC_ANALYST_SEED_KEY = 'sentinel_sec_analyst_seeded_v1';
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.skills);
     if (!raw) {
       const defaults = createPreinstalledSkills();
       saveLocalSkills(defaults);
+      try {
+        localStorage.setItem(SEC_ANALYST_SEED_KEY, '1');
+      } catch {
+        // Ignore
+      }
       return defaults;
     }
     const parsed = JSON.parse(raw);
@@ -280,7 +314,31 @@ export function loadLocalSkills(): Skill[] {
     const cleaned = parsed
       .map((item, idx) => sanitizeSkill(item, `skill_loaded_${idx}`))
       .filter((s): s is Skill => Boolean(s));
-    return cleaned.length > 0 ? cleaned : createPreinstalledSkills();
+    if (cleaned.length === 0) return createPreinstalledSkills();
+
+    // One-time seed of pre-installed Security Analyst skill for existing workspaces
+    const alreadySeeded = localStorage.getItem(SEC_ANALYST_SEED_KEY) === '1';
+    const hasSecAnalyst = cleaned.some(
+      (s) => s.id === 'skill_security_analyst' || s.name.toLowerCase() === 'security analyst'
+    );
+    if (!alreadySeeded && !hasSecAnalyst) {
+      const updated = [createSecurityAnalystSkill(), ...cleaned];
+      saveLocalSkills(updated);
+      try {
+        localStorage.setItem(SEC_ANALYST_SEED_KEY, '1');
+      } catch {
+        // Ignore
+      }
+      return updated;
+    }
+    if (!alreadySeeded) {
+      try {
+        localStorage.setItem(SEC_ANALYST_SEED_KEY, '1');
+      } catch {
+        // Ignore
+      }
+    }
+    return cleaned;
   } catch {
     return createPreinstalledSkills();
   }
@@ -557,6 +615,33 @@ export function saveLocalAndroidOptIn(cfg: AndroidAssistantOptIn): void {
   }
 }
 
+export function loadLocalGoals(): GoalItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.goals);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 60) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalGoals(goals: GoalItem[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.goals, JSON.stringify(goals.slice(0, 60)));
+  } catch {
+    // Ignore quota issues
+  }
+}
+
+/** Map extended local memory categories safely onto Firestore's 5 validated schema enums */
+function toFirestoreMemoryCategory(cat: MemoryCategory): 'preference' | 'fact' | 'project' | 'habit' | 'other' {
+  if (cat === 'preference' || cat === 'fact' || cat === 'project' || cat === 'habit' || cat === 'other') {
+    return cat;
+  }
+  if (cat === 'goal' || cat === 'procedural') return 'project';
+  return 'other';
+}
+
 // --- Firestore Operations (Strictly matching firebase-blueprint.json & firestore.rules) ---
 export async function ensureFirestoreWorkspace(uid: string): Promise<void> {
   if (!db) return;
@@ -609,7 +694,7 @@ export async function createFirestoreMemory(uid: string, item: MemoryItem): Prom
     await setDoc(doc(db, 'users', uid, 'memories', item.id), {
       ownerId: uid,
       content: item.content.trim().slice(0, 500),
-      category: item.category,
+      category: toFirestoreMemoryCategory(item.category),
       source: item.source,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -629,7 +714,7 @@ export async function updateFirestoreMemory(
   try {
     await updateDoc(doc(db, 'users', uid, 'memories', id), {
       content: updates.content.trim().slice(0, 500),
-      category: updates.category,
+      category: toFirestoreMemoryCategory(updates.category),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -922,7 +1007,7 @@ export function selectRelevantMemories(
     .map((entry) => entry.mem);
 }
 
-// --- Export & Validated Import (v3 backward-compatible with v1/v2) ---
+// --- Export & Validated Import (v3 backward-compatible with v1/v2, includes Voice Studio clips) ---
 export interface SentinelExportBundle {
   version: 3;
   exportedAt: string;
@@ -935,6 +1020,7 @@ export interface SentinelExportBundle {
   skills: Skill[];
   agents: CustomAgent[];
   activityLog: ActivityLogEntry[];
+  voiceClips?: SerializedVoiceClipBackup[];
 }
 
 export function buildExportBundle(
@@ -948,6 +1034,7 @@ export function buildExportBundle(
     skills?: Skill[];
     agents?: CustomAgent[];
     activityLog?: ActivityLogEntry[];
+    voiceClips?: SerializedVoiceClipBackup[];
   }
 ): SentinelExportBundle {
   return {
@@ -962,6 +1049,7 @@ export function buildExportBundle(
     skills: extras?.skills ?? [],
     agents: extras?.agents ?? [],
     activityLog: extras?.activityLog ?? [],
+    voiceClips: extras?.voiceClips && extras.voiceClips.length > 0 ? extras.voiceClips : undefined,
   };
 }
 
@@ -976,6 +1064,7 @@ export function validateImportBundle(rawJson: string): {
   reminders: ReminderItem[];
   skills: Skill[];
   agents: CustomAgent[];
+  voiceClips: SerializedVoiceClipBackup[];
   blockedMemoriesCount: number;
 } {
   let parsed: unknown;
@@ -991,6 +1080,7 @@ export function validateImportBundle(rawJson: string): {
       reminders: [],
       skills: [],
       agents: [],
+      voiceClips: [],
       blockedMemoriesCount: 0,
     };
   }
@@ -1005,6 +1095,7 @@ export function validateImportBundle(rawJson: string): {
       reminders: [],
       skills: [],
       agents: [],
+      voiceClips: [],
       blockedMemoriesCount: 0,
     };
   }
@@ -1115,6 +1206,18 @@ export function validateImportBundle(rawJson: string): {
   const persona = obj.persona && typeof obj.persona === 'object' ? normalizePersona(obj.persona) : undefined;
   const mood = obj.mood && typeof obj.mood === 'object' ? sanitizeMoodState(obj.mood) : undefined;
 
+  const voiceClips: SerializedVoiceClipBackup[] = Array.isArray(obj.voiceClips)
+    ? (obj.voiceClips as unknown[])
+        .slice(0, 80)
+        .filter(
+          (c): c is SerializedVoiceClipBackup =>
+            Boolean(c) &&
+            typeof c === 'object' &&
+            typeof (c as SerializedVoiceClipBackup).dataBase64 === 'string' &&
+            (c as SerializedVoiceClipBackup).dataBase64.length > 0
+        )
+    : [];
+
   return {
     ok: true,
     memories,
@@ -1125,6 +1228,7 @@ export function validateImportBundle(rawJson: string): {
     reminders,
     skills,
     agents,
+    voiceClips,
     blockedMemoriesCount,
   };
 }

@@ -17,28 +17,34 @@ export const MoodReadout: React.FC<MoodReadoutProps> = ({
   onResetMood,
 }) => {
   const isUltron = mode === 'ultron' && !mood.stressSupportActive;
+  const isJarvis = mode === 'jarvis' && !mood.stressSupportActive;
 
-  // Strictly sky-blue/cyan & crimson/rose/teal — ZERO yellow or orange
   const bars = [
     {
       label: 'Affection',
       value: mood.affection,
-      color: mood.stressSupportActive ? '#5EEAD4' : isUltron ? '#FCA5A5' : '#E1F5FE',
+      color: mood.stressSupportActive
+        ? '#5EEAD4'
+        : isUltron
+          ? '#FF8A9E'
+          : isJarvis
+            ? '#E0FAFF'
+            : '#FFF3C4',
     },
     {
       label: 'Jealousy',
       value: mood.jealousy,
-      color: isUltron ? '#DC2626' : '#F43F5E',
+      color: isUltron ? '#B71C1C' : isJarvis ? '#38BDF8' : '#FF6F00',
     },
     {
       label: 'Curiosity',
       value: mood.curiosity,
-      color: isUltron ? '#F87171' : '#81D4FA',
+      color: isUltron ? '#FF5252' : isJarvis ? '#7DF9FF' : '#FFD54F',
     },
     {
       label: 'Energy',
       value: mood.energy,
-      color: isUltron ? '#EF4444' : '#4FC3F7',
+      color: isUltron ? '#FF1744' : isJarvis ? '#00B8FF' : '#FFB300',
     },
   ];
 
@@ -48,7 +54,7 @@ export const MoodReadout: React.FC<MoodReadoutProps> = ({
         {bars.map((bar) => (
           <div key={bar.label} className="space-y-1 min-w-0">
             <div className="flex items-center justify-between text-[11px] leading-none">
-              <span className="text-slate-400 truncate">{bar.label}</span>
+              <span className="hud-label text-[10px] text-slate-400 truncate">{bar.label}</span>
               <span className="font-mono tabular-nums text-slate-300 ml-1">{bar.value}</span>
             </div>
             <div className="h-1.5 rounded-full bg-white/8 overflow-hidden">

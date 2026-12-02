@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { CoreLogo } from './CoreLogo';
+import { HoloBackground } from './HoloBackground';
 
 interface PasscodeGateProps {
   configured: boolean;
@@ -69,19 +70,22 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
   return (
     <div
       data-mode="mix"
-      className="min-h-screen hud-canvas text-slate-100 flex flex-col items-center justify-center p-5 relative"
+      className="min-h-screen hud-canvas text-slate-100 flex flex-col items-center justify-center p-5 relative overflow-hidden"
     >
-      <div className="fixed inset-0 hud-scanlines pointer-events-none" aria-hidden="true" />
-      <div className="relative z-10 w-full max-w-md hud-glass-elevated rounded-3xl p-6 sm:p-8 space-y-6">
+      <HoloBackground mode="mix" />
+      <div className="fixed inset-0 hud-scanlines pointer-events-none z-[1]" aria-hidden="true" />
+      <div className="relative z-10 w-full max-w-md holo-panel-elevated p-6 sm:p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
           <CoreLogo
             mode="mix"
             state={loading ? 'thinking' : 'idle'}
-            size={92}
+            size={120}
             label="SENTINEL Core"
           />
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight text-white">SENTINEL</h1>
+            <h1 className="holo-heading text-2xl font-bold tracking-widest text-white uppercase">
+              SENTINEL
+            </h1>
             <p className="text-sm text-slate-400">
               {isSetupMode
                 ? 'Create your 12+ character owner passcode to secure this HUD.'

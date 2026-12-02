@@ -1,9 +1,18 @@
 /**
- * SENTINEL Skills System (Step 3).
+ * SENTINEL Skills System (Step 3 + Part 2 Upgrade).
  * Skills guide instructions and workflow style ONLY.
  * A skill can NEVER grant extra permissions, bypass approval cards, or weaken safety rules.
+ * Imported skill scripts are ALWAYS stored disabled and can only be run manually inside
+ * the isolated browser Web Worker sandbox after explicit user approval.
  */
 import { ALL_TOOL_NAMES, type ToolName } from './tools.ts';
+import type { SkillScanFlag, SkillScriptFile } from './workflows.ts';
+
+export interface SkillReferenceFile {
+  path: string;
+  sizeBytes: number;
+  preview: string;
+}
 
 export interface Skill {
   id: string;
@@ -14,14 +23,82 @@ export interface Skill {
   triggerPhrases: string[];
   enabled: boolean;
   builtIn?: boolean;
+  sourceLabel?: string;
+  sourceUrl?: string;
+  referenceFiles?: SkillReferenceFile[];
+  scripts?: SkillScriptFile[];
+  scanFlags?: SkillScanFlag[];
   createdAt: number;
   updatedAt: number;
 }
 
 const VALID_TOOL_SET = new Set<string>(ALL_TOOL_NAMES);
 
+export function createSecurityAnalystSkill(now = Date.now()): Skill {
+  return {
+    id: 'skill_security_analyst',
+    name: 'Security Analyst',
+    description:
+      'Defensive-first cybersecurity research assistant for systems you own, isolated labs, CTFs, and authorized environments.',
+    instructions: `You are operating with the Security Analyst skill — a defensive-first cybersecurity research assistant strictly for systems the user owns, isolated home/cloud labs, Capture-The-Flag (CTF) challenges, and explicitly authorized environments.
+
+CORE COVERAGE AREAS:
+- Network & Wi-Fi hardening (user's own routers, VLANs, firewall rules, DNS/TLS hygiene)
+- Web application security (OWASP Top 10, authentication, sessions, CSRF/CORS, APIs, input validation)
+- Account & identity security (MFA/passkeys, password storage concepts like Argon2id/scrypt, compromise detection & recovery)
+- Android & desktop app security (APK permissions, manifest/privacy analysis, secure storage, least privilege)
+- OS hardening (Linux/Windows/macOS baseline hardening, patching, service minimization)
+- Malware analysis concepts in controlled/isolated environments (static/behavioral indicators, sandboxing theory)
+- Vulnerability & CVE analysis (always verify current advisories, CVEs, and patched versions via web_research when details may be outdated)
+- Incident response, log analysis, threat modeling (STRIDE / attack trees), and defensive/monitoring automation scripts
+
+RESPONSE FORMAT:
+- For **simple, direct questions**: answer directly, clearly, and concisely without unnecessary ceremony.
+- For **vulnerability / CVE explanations**: always cover **Root Cause**, **Impact**, **Detection**, and **Fix**.
+- For **in-depth security analysis, hardening, architecture review, or authorized lab tasks**, structure the response with these exact sections:
+  1. **Objective**
+  2. **Attack-surface overview**
+  3. **Technical analysis**
+  4. **Potential weaknesses**
+  5. **Safe validation in an authorized lab**
+  6. **Detection and monitoring**
+  7. **Fix and remediation**
+  8. **Further improvements**
+
+STRICT AUTHORIZATION & DEFENSIVE BOUNDARIES:
+- NEVER help attack third-party systems, bypass authorization, build malware/ransomware/keyloggers/exploits for real targets, steal credentials, or evade security detection/EDR.
+- If a request crosses into attacking third-party targets, offensive malware, credential theft, or evasion: calmly refuse the harmful action and immediately offer a safe **authorized lab simulation** or **defensive alternative** that teaches the same underlying security concept (e.g., how to detect the technique in logs, how to reproduce it safely on localhost/DVWA, or how to harden against it).
+- Always use web_research to verify current advisories, CVE details, or patch versions when information may have changed.`,
+    allowedTools: ['web_research', 'read_webpage', 'manage_notes'],
+    triggerPhrases: [
+      'security',
+      'cybersecurity',
+      'owasp',
+      'cve',
+      'vulnerability',
+      'hardening',
+      'threat model',
+      'incident response',
+      'log analysis',
+      'apk permission',
+      'wifi hardening',
+      'firewall',
+      'malware analysis',
+      'ctf',
+      'pentest lab',
+      'security audit',
+    ],
+    enabled: true,
+    builtIn: true,
+    sourceLabel: 'Pre-installed · Defensive Cybersecurity',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export function createPreinstalledSkills(now = Date.now()): Skill[] {
   return [
+    createSecurityAnalystSkill(now),
     {
       id: 'skill_script_writer',
       name: 'Script Writer',
@@ -112,12 +189,12 @@ export function sanitizeSkill(raw: unknown, fallbackId: string): Skill | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
-  const instructions = typeof obj.instructions === 'string' ? obj.instructions.trim().slice(0, 4000) : '';
+  const instructions = typeof obj.instructions === 'string' ? obj.instructions.trim().slice(0, 6000) : '';
   if (!name || !instructions) return null;
 
   const description =
     typeof obj.description === 'string' && obj.description.trim()
-      ? obj.description.trim().slice(0, 240)
+      ? obj.description.trim().slice(0, 260)
       : 'Custom SENTINEL skill.';
 
   const allowedTools: ToolName[] = Array.isArray(obj.allowedTools)
@@ -130,8 +207,55 @@ export function sanitizeSkill(raw: unknown, fallbackId: string): Skill | null {
     ? obj.triggerPhrases
         .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
         .map((p) => p.trim().toLowerCase().slice(0, 60))
-        .slice(0, 16)
+        .slice(0, 20)
     : [];
+
+  const referenceFiles: SkillReferenceFile[] | undefined = Array.isArray(obj.referenceFiles)
+    ? obj.referenceFiles
+        .slice(0, 20)
+        .filter(
+          (r): r is SkillReferenceFile =>
+            Boolean(r) && typeof r === 'object' && typeof (r as SkillReferenceFile).path === 'string'
+        )
+        .map((r) => ({
+          path: String(r.path).slice(0, 180),
+          sizeBytes: typeof r.sizeBytes === 'number' ? Math.max(0, Math.round(r.sizeBytes)) : 0,
+          preview: typeof r.preview === 'string' ? r.preview.slice(0, 1500) : '',
+        }))
+    : undefined;
+
+  // Scripts are ALWAYS stored disabled — never auto-executed
+  const scripts: SkillScriptFile[] | undefined = Array.isArray(obj.scripts)
+    ? obj.scripts
+        .slice(0, 12)
+        .filter(
+          (s): s is SkillScriptFile =>
+            Boolean(s) &&
+            typeof s === 'object' &&
+            typeof (s as SkillScriptFile).path === 'string' &&
+            typeof (s as SkillScriptFile).content === 'string'
+        )
+        .map((s) => ({
+          path: String(s.path).slice(0, 180),
+          content: String(s.content).slice(0, 12_000),
+          sizeBytes: typeof s.sizeBytes === 'number' ? Math.max(0, Math.round(s.sizeBytes)) : s.content.length,
+          disabled: true as const,
+        }))
+    : undefined;
+
+  const scanFlags: SkillScanFlag[] | undefined = Array.isArray(obj.scanFlags)
+    ? obj.scanFlags
+        .slice(0, 20)
+        .filter(
+          (f): f is SkillScanFlag =>
+            Boolean(f) && typeof f === 'object' && typeof (f as SkillScanFlag).pattern === 'string'
+        )
+        .map((f) => ({
+          severity: f.severity === 'high' ? 'high' : 'warn',
+          pattern: String(f.pattern).slice(0, 100),
+          excerpt: typeof f.excerpt === 'string' ? f.excerpt.slice(0, 180) : '',
+        }))
+    : undefined;
 
   const now = Date.now();
   const id =
@@ -148,6 +272,17 @@ export function sanitizeSkill(raw: unknown, fallbackId: string): Skill | null {
     triggerPhrases,
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
     builtIn: Boolean(obj.builtIn),
+    sourceLabel:
+      typeof obj.sourceLabel === 'string' && obj.sourceLabel.trim()
+        ? obj.sourceLabel.trim().slice(0, 120)
+        : undefined,
+    sourceUrl:
+      typeof obj.sourceUrl === 'string' && /^https:\/\//i.test(obj.sourceUrl.trim())
+        ? obj.sourceUrl.trim().slice(0, 300)
+        : undefined,
+    referenceFiles: referenceFiles && referenceFiles.length > 0 ? referenceFiles : undefined,
+    scripts: scripts && scripts.length > 0 ? scripts : undefined,
+    scanFlags: scanFlags && scanFlags.length > 0 ? scanFlags : undefined,
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : now,
   };

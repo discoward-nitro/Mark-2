@@ -5,7 +5,16 @@ import type { ProposedPhoneAction } from './phoneActions.ts';
 import type { PlanStep } from './tasks.ts';
 import type { ToolCallRecord } from './tools.ts';
 
-export type MemoryCategory = 'preference' | 'fact' | 'project' | 'habit' | 'other';
+export type MemoryCategory =
+  | 'preference'
+  | 'fact'
+  | 'project'
+  | 'habit'
+  | 'procedural'
+  | 'relationship'
+  | 'goal'
+  | 'failure'
+  | 'other';
 export type MemorySource = 'auto' | 'manual' | 'import';
 
 export interface MemoryItem {
@@ -31,6 +40,7 @@ export interface ChatMessage {
   cachedReply?: boolean;
   localFallback?: boolean;
   evaluation?: 'up' | 'down';
+  realityCheck?: 'verified' | 'partial' | 'failed' | 'unverified';
   createdAt: number;
 }
 
@@ -38,6 +48,7 @@ export interface Conversation {
   id: string;
   title: string;
   agentId?: string;
+  pinned?: boolean;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;

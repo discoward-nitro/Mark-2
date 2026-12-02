@@ -71,6 +71,10 @@ const CATEGORIES: Array<{ id: 'all' | MemoryCategory; label: string }> = [
   { id: 'fact', label: 'Fact' },
   { id: 'project', label: 'Project' },
   { id: 'habit', label: 'Habit' },
+  { id: 'goal', label: 'Goal' },
+  { id: 'procedural', label: 'Procedural' },
+  { id: 'relationship', label: 'Relationship' },
+  { id: 'failure', label: 'Failure' },
   { id: 'other', label: 'Other' },
 ];
 
@@ -79,6 +83,10 @@ const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   fact: 'Fact',
   project: 'Project',
   habit: 'Habit',
+  goal: 'Goal',
+  procedural: 'Procedural',
+  relationship: 'Relationship',
+  failure: 'Failure',
   other: 'Other',
 };
 

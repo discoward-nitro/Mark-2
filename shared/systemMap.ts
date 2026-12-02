@@ -31,8 +31,8 @@ const RAW_MODULES: Array<[string, string, ModuleStatus, string]> = [
   ['Core HUD & Persona', 'Install Prompt Manager', 'Working', 'Native beforeinstallprompt handler for Android Chrome and desktop install.'],
   ['Core HUD & Persona', 'Streaming Markdown Renderer', 'Working', 'Safe React rendering for headings, lists, links, and code blocks without raw HTML injection.'],
   ['Core HUD & Persona', 'Chat History Drawer & Search', 'Working', 'Persistent conversation threads with quick switching and deletion.'],
-  ['Core HUD & Persona', 'Browser Speech-to-Text (Mic)', 'Working', 'Free Web Speech API dictation right into the chat composer.'],
-  ['Core HUD & Persona', 'Browser Text-to-Speech (Speaker)', 'Working', 'Per-reply speaker button, Auto-speak toggle, voice & speed pickers, stop button.'],
+  ['Core HUD & Persona', 'Browser Speech-to-Text (Mic)', 'Working', 'Free Web Speech API dictation right into the chat composer with voice mode commands.'],
+  ['Core HUD & Persona', 'Voice Studio, Clips & Per-Mode TTS', 'Working', 'In-app recorder with trimmer, IndexedDB clip library, per-mode EN/JA TTS presets, and custom TTS provider fallback.'],
   ['Core HUD & Persona', 'Reset-to-Default Persona Control', 'Working', 'One-tap restore of default SENTINEL prompt in Persona tab.'],
   ['Core HUD & Persona', 'Persona Prompt Versioning', 'Working', 'Saves previous persona edits and lets you restore earlier prompt versions.'],
 
@@ -119,8 +119,8 @@ const RAW_MODULES: Array<[string, string, ModuleStatus, string]> = [
   ['Tools & Skills', 'Tool Call HUD Cards', 'Working', 'Displays every invoked tool, status, summary, and clickable sources inline in chat.'],
   ['Tools & Skills', 'Skills Manager Tab', 'Working', 'Create, edit, toggle, delete, import, and export Markdown skills.'],
   ['Tools & Skills', 'AI Skill Drafter (Describe in Words)', 'Working', 'Drafts complete editable skills from a plain-English description.'],
-  ['Tools & Skills', 'Markdown & JSON Skill Importer', 'Working', 'Parses pasted Markdown or JSON skill bundles directly into the editor.'],
-  ['Tools & Skills', 'Auto Skill Trigger Matcher', 'Working', 'Automatically applies up to 3 relevant enabled skills per turn and displays which ran.'],
+  ['Tools & Skills', 'ZIP & GitHub Skill Importer + Scanner', 'Working', 'Unzips phone .zip or GitHub repos with SSRF guard, prompt-injection scan, and disabled scripts sandbox preview.'],
+  ['Tools & Skills', 'Auto Skill Trigger Matcher', 'Working', 'Automatically applies up to 3 relevant enabled skills per turn (including pre-installed Security Analyst) and displays which ran.'],
   ['Tools & Skills', 'Pre-Installed: Script Writer Skill', 'Working', 'Built-in skill for hooks, timed scripts, visual cues, and CTAs.'],
   ['Tools & Skills', 'Pre-Installed: YouTube Packager', 'Working', 'Built-in skill for titles, SEO descriptions, tags, and thumbnail text.'],
   ['Tools & Skills', 'Pre-Installed: Social Caption Writer', 'Working', 'Built-in skill for Instagram, TikTok, Shorts, and X copy + hashtags.'],
@@ -157,7 +157,7 @@ const RAW_MODULES: Array<[string, string, ModuleStatus, string]> = [
   ['Perception & Media', 'Voice Dictation Error Recovery', 'Working', 'Surfaces clear microphone permission notices without breaking chat flow.'],
   ['Perception & Media', 'Live Camera Real-Time Video Stream', 'Partial', 'Static photo/screenshot analysis works free; continuous live video uses higher quotas.'],
   ['Perception & Media', 'Background Screen Capture OCR', 'Needs Android', 'Continuous screen reading requires Android MediaProjection permission in native APK.'],
-  ['Perception & Media', 'Paid Cloud TTS (ElevenLabs/Neural)', 'Not possible free', 'Uses 100% free device/browser SpeechSynthesis voices instead of paid TTS APIs.'],
+  ['Perception & Media', 'On-Device Neural Voice (Piper ONNX)', 'Partial', 'Inspects & validates Piper .onnx + .json files locally; full browser WASM phonemizer/inference needs native Android/espeak-ng runtime — uses Voice Studio clips + system/custom TTS.'],
   ['Perception & Media', 'Paid AI Video Generation (Veo/Sora)', 'Not possible free', 'Uses free offline Canvas Video Maker plus an optional BYO external video API slot.'],
 
   // === 8. AGENT FORGE & MULTI-AGENT — WAVE D (12) ===

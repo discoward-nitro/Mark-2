@@ -38,7 +38,8 @@ import {
   decayMoodTowardNeutral,
   type MoodState,
 } from '../shared/mood';
-import type { AssistantMode, PersonaConfig } from '../shared/persona';
+import { MODE_META, type AssistantMode, type PersonaConfig } from '../shared/persona';
+import type { CustomTtsStatus, GoalItem, VoicePackClipMeta } from '../shared/workflows';
 import { PHONE_ACTION_LABELS, type ProposedPhoneAction } from '../shared/phoneActions';
 import type {
   AvailableModelOption,
@@ -78,8 +79,9 @@ import {
 import { CoreLogo } from './components/CoreLogo';
 import { EvolveView } from './components/EvolveView';
 import { HistoryDrawer, HistoryList } from './components/HistoryDrawer';
+import { HoloBackground } from './components/HoloBackground';
 import { MemoryView } from './components/MemoryView';
-import { ModeSwitcher } from './components/ModeSwitcher';
+import { ModeQuickPicker } from './components/ModeQuickPicker';
 import { OpsHubView, type OpsSubTab } from './components/OpsHubView';
 import { PasscodeGate } from './components/PasscodeGate';
 import { PersonaView } from './components/PersonaView';
@@ -92,6 +94,13 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSpeech } from './hooks/useSpeech';
 import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
 import { executeApprovedPhoneAction } from './lib/phoneBridge';
+import {
+  detectReplyVoiceEvent,
+  exportVoiceClipsForBackup,
+  importVoiceClipsFromBackup,
+  listVoiceClips,
+  selectMatchingVoiceClip,
+} from './lib/voiceStore';
 import {
   addFirestoreMessage,
   buildExportBundle,
@@ -109,6 +118,7 @@ import {
   loadLocalConversations,
   loadLocalEpisodicSummaries,
   loadLocalEvaluations,
+  loadLocalGoals,
   loadLocalKnowledgeDocs,
   loadLocalKnowledgeGraph,
   loadLocalLimitProof,
@@ -131,6 +141,7 @@ import {
   saveLocalConversations,
   saveLocalEpisodicSummaries,
   saveLocalEvaluations,
+  saveLocalGoals,
   saveLocalKnowledgeDocs,
   saveLocalKnowledgeGraph,
   saveLocalLimitProof,
@@ -206,7 +217,35 @@ const DEFAULT_VIDEO_PROVIDER: VideoProviderStatus = {
   maskedKey: '',
 };
 
+const DEFAULT_TTS_PROVIDER: CustomTtsStatus = {
+  configured: false,
+  name: '',
+  baseUrl: '',
+  model: '',
+  voice: '',
+  maskedKey: '',
+  usageCount: 0,
+};
+
 const MORE_TABS: TabId[] = ['memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
+
+function detectModeSwitchCommand(input: string): AssistantMode | null {
+  const cleaned = input.trim().toLowerCase();
+  const match =
+    cleaned.match(
+      /^(?:hey\s+sentinel[,]?\s+)?(?:please\s+)?(?:switch|change|shift|set|go|turn|activate|enable)\s+(?:mode\s+)?(?:to\s+)?(jarvis|ultron|mix)(?:\s+mode)?[.!?]*$/
+    ) || cleaned.match(/^(?:hey\s+sentinel[,]?\s+)?(jarvis|ultron|mix)\s+mode[.!?]*$/);
+  if (!match) return null;
+  const target = match[1];
+  if (target === 'jarvis' || target === 'ultron' || target === 'mix') return target;
+  return null;
+}
+
+const MODE_VOICE_SAMPLES: Record<AssistantMode, string> = {
+  jarvis: 'All systems calibrated and standing by. How may I assist you today?',
+  mix: 'Core online, ne~ Did you miss me? Ready whenever you are, senpai.',
+  ultron: 'Voice array online. Try to keep up—I have little patience for hesitation.',
+};
 
 export default function App() {
   // --- Server Passcode Auth (Token kept strictly in React memory, never localStorage) ---
@@ -225,6 +264,8 @@ export default function App() {
   const [opsSubTab, setOpsSubTab] = useState<OpsSubTab>('tasks');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [modePickerOpen, setModePickerOpen] = useState(false);
+  const [modeMorphing, setModeMorphing] = useState(false);
 
   // --- Core App Data ---
   const [persona, setPersona] = useState<PersonaConfig>(() => loadLocalPersona());
@@ -233,6 +274,7 @@ export default function App() {
   const [pendingMemories, setPendingMemories] = useState<PendingMemoryCandidate[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>(() => loadLocalNotes());
   const [reminders, setReminders] = useState<ReminderItem[]>(() => loadLocalReminders());
+  const [goals, setGoals] = useState<GoalItem[]>(() => loadLocalGoals());
   const [skills, setSkills] = useState<Skill[]>(() => loadLocalSkills());
   const [agents, setAgents] = useState<CustomAgent[]>(() => loadLocalAgents());
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
@@ -248,6 +290,8 @@ export default function App() {
   const [lastDiscoveryAt, setLastDiscoveryAt] = useState<number>(0);
   const [modelsLoading, setModelsLoading] = useState<boolean>(false);
   const [videoProvider, setVideoProvider] = useState<VideoProviderStatus>(DEFAULT_VIDEO_PROVIDER);
+  const [ttsProvider, setTtsProvider] = useState<CustomTtsStatus>(DEFAULT_TTS_PROVIDER);
+  const [voiceClips, setVoiceClips] = useState<VoicePackClipMeta[]>([]);
 
   // --- Wave B/C/D Extended State ---
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>(() => loadLocalKnowledgeDocs());
@@ -276,17 +320,60 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const morphTimerRef = useRef<number | null>(null);
   const isOnline = useOnlineStatus();
+
+  const triggerModeMorph = useCallback(() => {
+    try {
+      navigator.vibrate?.(14);
+    } catch {
+      // Ignore
+    }
+    setModeMorphing(true);
+    if (morphTimerRef.current) window.clearTimeout(morphTimerRef.current);
+    morphTimerRef.current = window.setTimeout(() => {
+      setModeMorphing(false);
+      morphTimerRef.current = null;
+    }, 560);
+  }, []);
 
   const speech = useSpeech(
     (transcript) => {
+      const voiceModeCmd = detectModeSwitchCommand(transcript);
+      if (voiceModeCmd) {
+        if (voiceModeCmd !== persona.mode) {
+          triggerModeMorph();
+          setPersona((prev) => ({ ...prev, mode: voiceModeCmd }));
+          setNotice({
+            tone: 'info',
+            text: `Voice command recognized — shifted core (${MODE_META[voiceModeCmd].alignment}).`,
+          });
+        }
+        setDraftText('');
+        return;
+      }
       setDraftText(transcript);
     },
     {
       voiceName: persona.voiceName,
       speechRate: persona.speechRate,
+      mode: persona.mode,
+      voicePresets: persona.voicePresets,
+      customTts: ttsProvider,
+      sessionToken: sessionToken ?? '',
+      onCustomTtsUsage: (usageCount) => {
+        setTtsProvider((prev) => ({ ...prev, usageCount, lastError: undefined }));
+      },
+      onCustomTtsFallback: (reason) => {
+        setTtsProvider((prev) => ({ ...prev, lastError: reason }));
+      },
     }
   );
+
+  // Load Voice Studio clips metadata from IndexedDB on boot
+  useEffect(() => {
+    void listVoiceClips().then((clips) => setVoiceClips(clips));
+  }, []);
 
   // Helper to record timestamped Activity Log entries
   const appendActivityLog = useCallback(
@@ -310,7 +397,14 @@ export default function App() {
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', persona.mode === 'ultron' ? '#0B0507' : '#05080F');
+      meta.setAttribute(
+        'content',
+        persona.mode === 'ultron'
+          ? '#0B0305'
+          : persona.mode === 'jarvis'
+            ? '#030912'
+            : '#070503'
+      );
     }
   }, [persona.mode]);
 
@@ -366,6 +460,7 @@ export default function App() {
             recommendedDefaultModelId?: string;
             lastDiscoveryAt?: number;
             videoProvider?: VideoProviderStatus;
+            ttsProvider?: CustomTtsStatus;
           };
           if (Array.isArray(data.models) && data.models.length > 0) {
             setModels(data.models);
@@ -396,6 +491,9 @@ export default function App() {
           if (data.videoProvider) {
             setVideoProvider(data.videoProvider);
           }
+          if (data.ttsProvider) {
+            setTtsProvider(data.ttsProvider);
+          }
         }
       } catch {
         // Keep cached options when offline
@@ -417,6 +515,7 @@ export default function App() {
   useEffect(() => { saveLocalMood(mood); }, [mood]);
   useEffect(() => { saveLocalNotes(notes); }, [notes]);
   useEffect(() => { saveLocalReminders(reminders); }, [reminders]);
+  useEffect(() => { saveLocalGoals(goals); }, [goals]);
   useEffect(() => { saveLocalSkills(skills); }, [skills]);
   useEffect(() => { saveLocalAgents(agents); }, [agents]);
   useEffect(() => { saveLocalActivityLog(activityLog); }, [activityLog]);
@@ -557,8 +656,11 @@ export default function App() {
     await signOut(auth);
   };
 
-  // --- Persona & Mode Actions (with Wave C Prompt Versioning) ---
+  // --- Persona & Mode Actions (with Wave C Prompt Versioning & Morph Animation) ---
   const handleSavePersona = async (next: PersonaConfig) => {
+    if (next.mode !== persona.mode) {
+      triggerModeMorph();
+    }
     if (
       persona.systemPrompt.trim() &&
       next.systemPrompt.trim() &&
@@ -587,6 +689,50 @@ export default function App() {
         console.error(err);
       }
     }
+  };
+
+  const handlePreviewModeVoice = (targetMode: AssistantMode) => {
+    speech.speakText(MODE_VOICE_SAMPLES[targetMode], `mode-preview-${targetMode}`, {
+      mode: targetMode,
+      forceSystemVoice: true,
+    });
+  };
+
+  const handleTestCustomTts = () => {
+    speech.speakText(MODE_VOICE_SAMPLES[persona.mode], `custom-tts-test-${Date.now()}`, {
+      mode: persona.mode,
+      forceCustomTts: true,
+    });
+  };
+
+  const handleAddGoal = (title: string) => {
+    const clean = title.trim().slice(0, 100);
+    if (!clean) return;
+    const now = Date.now();
+    const item: GoalItem = {
+      id: makeSafeId('goal'),
+      title: clean,
+      progress: 0,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    setGoals((prev) => [item, ...prev]);
+  };
+
+  const handleToggleGoal = (id: string) => {
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== id) return g;
+        const nextCompleted = g.status !== 'completed';
+        return {
+          ...g,
+          status: nextCompleted ? 'completed' : 'active',
+          progress: nextCompleted ? 100 : 25,
+          updatedAt: Date.now(),
+        };
+      })
+    );
   };
 
   // --- Wave B Knowledge Base, Graph, Episodic & Hygiene Handlers ---
@@ -1022,23 +1168,27 @@ export default function App() {
     }
   };
 
-  // --- Export / Import (v3 includes notes, reminders, skills, agents, activityLog) ---
+  // --- Export / Import (v3 includes notes, reminders, skills, agents, activityLog, Voice Studio clips) ---
   const handleExportData = () => {
-    const bundle = buildExportBundle(persona, memories, conversations, mood, {
-      notes,
-      reminders,
-      skills,
-      agents,
-      activityLog,
-    });
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `sentinel-backup-${dateStamp}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void (async () => {
+      const exportedVoiceClips = await exportVoiceClipsForBackup().catch(() => []);
+      const bundle = buildExportBundle(persona, memories, conversations, mood, {
+        notes,
+        reminders,
+        skills,
+        agents,
+        activityLog,
+        voiceClips: exportedVoiceClips,
+      });
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `sentinel-backup-${dateStamp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    })();
   };
 
   const handleImportData = async (jsonText: string): Promise<string> => {
@@ -1076,6 +1226,12 @@ export default function App() {
       setAgents((prev) => [...result.agents, ...prev]);
     }
 
+    let restoredVoiceCount = 0;
+    if (result.voiceClips.length > 0) {
+      restoredVoiceCount = await importVoiceClipsFromBackup(result.voiceClips);
+      setVoiceClips(await listVoiceClips());
+    }
+
     if (result.persona) {
       await handleSavePersona(result.persona);
     }
@@ -1095,7 +1251,8 @@ export default function App() {
       result.blockedMemoriesCount > 0
         ? ` (${result.blockedMemoriesCount} sensitive item${result.blockedMemoriesCount === 1 ? '' : 's'} blocked for safety)`
         : '';
-    return `Imported ${result.memories.length} memories, ${result.conversations.length} chats, ${result.notes.length} notes, and ${result.skills.length} skills${skippedText}.`;
+    const clipsText = restoredVoiceCount > 0 ? `, and ${restoredVoiceCount} voice clips` : '';
+    return `Imported ${result.memories.length} memories, ${result.conversations.length} chats, ${result.notes.length} notes, ${result.skills.length} skills${clipsText}${skippedText}.`;
   };
 
   // --- Streaming Chat + Function Calling + Skills + Agent Forge + Vision + RAG + Plans ---
@@ -1103,6 +1260,21 @@ export default function App() {
     if (!sessionToken || isStreaming) return;
     setNotice(null);
     speech.stopListening();
+
+    // Support voice/chat command: "switch to ULTRON", "switch to JARVIS", "switch to MIX"
+    const switchedMode = detectModeSwitchCommand(text);
+    const effectiveMode: AssistantMode = switchedMode ?? persona.mode;
+    const thinkingClip = selectMatchingVoiceClip(voiceClips, 'thinking', effectiveMode);
+    if (thinkingClip) {
+      void speech.playVoiceClip(thinkingClip.id);
+    }
+    if (switchedMode && switchedMode !== persona.mode) {
+      void handleSavePersona({ ...persona, mode: switchedMode });
+      setNotice({
+        tone: 'info',
+        text: `Core shifted — ${MODE_META[switchedMode].alignment}.`,
+      });
+    }
 
     const now = Date.now();
 
@@ -1325,7 +1497,9 @@ export default function App() {
           history: historyForModel,
           persona: {
             enabled: persona.enabled,
-            mode: persona.mode,
+            mode: effectiveMode,
+            workMode: persona.workMode,
+            adaptiveStyle: persona.adaptiveStyle,
             name: persona.name,
             systemPrompt: persona.systemPrompt,
           },
@@ -1496,8 +1670,17 @@ export default function App() {
         }
       }
 
-      if (fullReply && persona.voiceEnabled) {
-        speech.speakText(fullReply, assistantMsgId);
+      if (fullReply) {
+        const replyEvent = detectReplyVoiceEvent(fullReply, mood);
+        const matchedClip = selectMatchingVoiceClip(voiceClips, replyEvent, effectiveMode);
+        if (persona.voiceEnabled) {
+          speech.speakText(fullReply, assistantMsgId, {
+            mode: effectiveMode,
+            preClipId: matchedClip?.id,
+          });
+        } else if (matchedClip) {
+          void speech.playVoiceClip(matchedClip.id);
+        }
       }
 
       if (firebaseUser && fullReply) {
@@ -1516,6 +1699,10 @@ export default function App() {
       if ((err as Error).name !== 'AbortError') {
         const message =
           err instanceof Error ? err.message : 'Unable to reach SENTINEL right now.';
+        const errClip = selectMatchingVoiceClip(voiceClips, 'error', effectiveMode);
+        if (errClip) {
+          void speech.playVoiceClip(errClip.id);
+        }
         updateAssistantMessage((m) => ({
           ...m,
           content: fullReply || `Could not complete this reply: ${message}`,
@@ -1600,6 +1787,12 @@ export default function App() {
 
   const openRemindersCount = reminders.filter((r) => !r.completed).length;
   const eligibleMemoriesCount = filterMemoriesForModel(memories, memoryRetention).length;
+  const enabledSkillsCount = skills.filter((s) => s.enabled).length;
+
+  const activeModelObj = models.find((m) => m.id === persona.preferredModel);
+  const activeModelShortLabel = (activeModelObj?.label || persona.preferredModel || 'Gemini')
+    .replace(/^Gemini\s+/i, 'GEM ')
+    .slice(0, 22);
 
   const coreHeaderState = isStreaming
     ? 'thinking'
@@ -1609,38 +1802,65 @@ export default function App() {
         ? 'speaking'
         : 'idle';
 
+  const coreStatusWord = isStreaming
+    ? 'THINKING'
+    : speech.isListening
+      ? 'LISTENING'
+      : speech.isSpeaking
+        ? 'SPEAKING'
+        : isOnline
+          ? 'ONLINE'
+          : 'OFFLINE';
+
   return (
     <div
       data-mode={persona.mode}
-      className="h-[100dvh] hud-canvas text-slate-100 flex flex-col lg:grid lg:grid-cols-[296px_1fr] overflow-hidden relative"
+      className="h-[100dvh] hud-canvas text-slate-100 flex flex-col lg:grid lg:grid-cols-[288px_1fr] overflow-hidden relative"
     >
-      {/* Subtle HUD scanline overlay */}
-      <div className="fixed inset-0 hud-scanlines pointer-events-none z-0" aria-hidden="true" />
+      {/* Living Full-Screen Holographic Nebula + Parallax Particle Field */}
+      <HoloBackground mode={persona.mode} stressCalm={mood.stressSupportActive} />
 
-      {/* Desktop Persistent HUD Sidebar */}
+      {/* Subtle HUD scanline overlay */}
+      <div className="fixed inset-0 hud-scanlines pointer-events-none z-[1]" aria-hidden="true" />
+
+      {/* Animated Mode Color-Morph Flash */}
+      {modeMorphing && (
+        <div
+          className="fixed inset-0 pointer-events-none z-40 mode-morph-flash"
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Desktop Persistent HUD Sidebar (No visible mode names or top switcher) */}
       <aside className="relative z-10 hidden lg:flex flex-col h-full hud-glass border-y-0 border-l-0 p-4 min-h-0">
         <div className="flex items-center justify-between pb-3.5 mb-3 border-b border-white/10">
           <div className="flex items-center gap-2.5 min-w-0">
-            {/* Wave 0 Spec: 44px Header CoreLogo */}
-            <CoreLogo size={44} mode={persona.mode} state={coreHeaderState} showBrackets={false} />
-            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
-              {persona.name}
-            </span>
+            {/* 44px Header Frameless Orb — Long-press to open Mode Quick Picker */}
+            <CoreLogo
+              size={44}
+              mode={persona.mode}
+              state={coreHeaderState}
+              stressCalm={mood.stressSupportActive}
+              onLongPress={() => setModePickerOpen(true)}
+            />
+            <div className="min-w-0">
+              <div className="holo-heading text-base font-bold tracking-wider text-white whitespace-nowrap truncate">
+                {persona.name}
+              </div>
+              <div className="text-[10px] font-mono tracking-[0.16em] hud-accent-text">
+                {coreStatusWord}
+              </div>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => void handleLockApp()}
             aria-label="Sign out and lock"
             title="Sign out and lock"
-            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <LogOut className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Desktop Mode Switcher */}
-        <div className="pb-3 mb-3 border-b border-white/10">
-          <ModeSwitcher mode={persona.mode} onChange={handleChangeMode} compact />
         </div>
 
         {/* Desktop Primary Nav (All 11 Tabs) */}
@@ -1656,13 +1876,15 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap border ${
+                className={`min-h-[36px] px-2.5 text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap border ${
                   active
                     ? 'bg-[var(--hud-accent-soft)] border-[var(--hud-border-strong)] text-white'
                     : 'border-transparent text-slate-400 hover:text-white hover:bg-white/6'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'hud-accent-text' : ''}`} />
+                <Icon
+                  className={`w-3.5 h-3.5 shrink-0 ${active ? 'hud-accent-text hud-icon-glow' : ''}`}
+                />
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -1688,36 +1910,49 @@ export default function App() {
         <div className="pt-3 mt-2 border-t border-white/10 space-y-2">
           <PWAInstallButton compact />
           <div className="text-[11px] text-slate-400 font-mono tabular-nums px-1 truncate">
-            {memories.length} mem · {knowledgeDocs.length} KB · {persona.mode.toUpperCase()}
+            {memories.length} mem · {knowledgeDocs.length} KB · {enabledSkillsCount} skills
           </div>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="relative z-10 flex flex-col flex-1 min-h-0 overflow-hidden">
-        {/* Mobile Compact Top HUD Bar (Wave 0 Spec: 44px Header CoreLogo) */}
-        <header className="lg:hidden sticky top-0 z-30 h-[56px] pt-safe hud-glass border-x-0 border-t-0 px-2 flex items-center justify-between gap-2 shrink-0">
+        {/* Minimal Mobile Top Bar: ONLY 44px Frameless Orb + Tiny Status (No Title Clutter or Mode Switch) */}
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] pt-safe px-2 flex items-center justify-between gap-2 shrink-0 bg-black/25 backdrop-blur-md border-b border-[var(--hud-border)]">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label="Open chat history"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <CoreLogo size={44} mode={persona.mode} state={coreHeaderState} showBrackets={false} />
-            <span className="font-display text-sm font-semibold text-white truncate">
-              {tabTitles[activeTab]}
-            </span>
+            <CoreLogo
+              size={44}
+              mode={persona.mode}
+              state={coreHeaderState}
+              stressCalm={mood.stressSupportActive}
+              onLongPress={() => setModePickerOpen(true)}
+            />
+            {activeTab === 'chat' ? (
+              <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.2em] text-slate-300">
+                <span className="w-1.5 h-1.5 rounded-full holo-ticker-dot" />
+                <span className="hud-accent-text">{coreStatusWord}</span>
+              </div>
+            ) : (
+              <span className="holo-heading text-xs font-semibold uppercase text-white truncate">
+                {tabTitles[activeTab]}
+              </span>
+            )}
           </div>
 
           <button
             type="button"
             onClick={activeTab === 'chat' ? handleNewChat : () => setActiveTab('chat')}
             aria-label={activeTab === 'chat' ? 'Start new chat' : 'Back to chat'}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-200 hover:text-white shrink-0"
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -1743,7 +1978,7 @@ export default function App() {
               onDismissNotice={() => setNotice(null)}
               onSendMessage={(text, img) => void handleSendMessage(text, img)}
               onStopStreaming={() => streamAbortRef.current?.abort()}
-              onChangeMode={handleChangeMode}
+              onOpenModePicker={() => setModePickerOpen(true)}
               sttSupported={speech.sttSupported}
               ttsSupported={speech.ttsSupported}
               isListening={speech.isListening}
@@ -1756,13 +1991,20 @@ export default function App() {
               onStopSpeaking={speech.stopSpeaking}
               draftText={draftText}
               onDraftChange={setDraftText}
+              activeModelShortLabel={activeModelShortLabel}
+              goals={goals}
+              onAddGoal={handleAddGoal}
+              onToggleGoal={handleToggleGoal}
+              reminders={reminders}
               openRemindersCount={openRemindersCount}
               notesCount={notes.length}
               knowledgeDocsCount={knowledgeDocs.length}
               activeMemoriesCount={eligibleMemoriesCount}
+              enabledSkillsCount={enabledSkillsCount}
               excludedCategories={memoryRetention.excludedCategories}
               limitProof={limitProof}
               visionAllowed={policyMap.vision_upload !== 'deny'}
+              onNavigateTab={(tab) => setActiveTab(tab)}
             />
           )}
 
@@ -1931,29 +2173,28 @@ export default function App() {
               lastDiscoveryAt={lastDiscoveryAt}
               modelsLoading={modelsLoading}
               videoProvider={videoProvider}
+              ttsProvider={ttsProvider}
+              voiceClips={voiceClips}
               activityLog={activityLog}
               sessionToken={sessionToken}
               availableVoices={speech.availableVoices}
               ttsSupported={speech.ttsSupported}
               isSpeaking={speech.isSpeaking}
+              speakingMessageId={speech.speakingMessageId}
               firebaseConfigured={isFirebaseConfigured}
               firebaseUserEmail={firebaseUser?.email ?? null}
               firebaseSyncStatus={firebaseSyncStatus}
               onUpdatePersona={handleSavePersona}
               onModelsUpdated={setModels}
               onVideoProviderUpdated={setVideoProvider}
+              onTtsProviderUpdated={setTtsProvider}
+              onVoiceClipsChanged={setVoiceClips}
               onRefreshModels={refreshServerModels}
               onClearActivityLog={() => setActivityLog([])}
-              onTestVoice={() =>
-                speech.speakText(
-                  persona.mode === 'ultron'
-                    ? 'Voice systems online. Try to keep up.'
-                    : persona.mode === 'jarvis'
-                      ? 'All voice systems calibrated and standing by.'
-                      : 'Voice systems online, ne~ Ready whenever you are.',
-                  'voice-test-sample'
-                )
-              }
+              onTestVoice={() => handlePreviewModeVoice(persona.mode)}
+              onPreviewModeVoice={handlePreviewModeVoice}
+              onTestCustomTts={handleTestCustomTts}
+              onPlayClip={(clipId) => speech.playVoiceClip(clipId)}
               onStopSpeaking={speech.stopSpeaking}
               onGoogleSignIn={handleGoogleSignIn}
               onGoogleSignOut={handleGoogleSignOut}
@@ -1967,69 +2208,91 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Bottom HUD Nav Bar (5 crisp slots: Chat, Skills, Agents, Studio, More) */}
-        <nav
-          aria-label="Mobile navigation"
-          className="lg:hidden sticky bottom-0 z-30 hud-glass border-x-0 border-b-0 grid grid-cols-5 h-14 pb-safe shrink-0"
-        >
-          {mobilePrimaryNav.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id && !moreSheetOpen;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setMoreSheetOpen(false);
-                  setActiveTab(item.id);
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
-                  active ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-medium whitespace-nowrap">{item.label}</span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setMoreSheetOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
-              isMoreTabActive || moreSheetOpen ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
-            }`}
+        {/* Floating Translucent Glass Mobile Bottom Nav Bar with Glowing Icons */}
+        <div className="lg:hidden sticky bottom-0 z-30 px-2.5 pb-safe pt-1 shrink-0 pointer-events-none">
+          <nav
+            aria-label="Mobile navigation"
+            className="holo-nav-float pointer-events-auto grid grid-cols-5 h-[56px]"
           >
-            <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[11px] font-medium whitespace-nowrap">More</span>
-          </button>
-        </nav>
+            {mobilePrimaryNav.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id && !moreSheetOpen;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    try {
+                      navigator.vibrate?.(8);
+                    } catch {
+                      // Ignore
+                    }
+                    setMoreSheetOpen(false);
+                    setActiveTab(item.id);
+                  }}
+                  className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-all ${
+                    active ? 'hud-accent-text' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className={`w-5 h-5 ${active ? 'hud-icon-glow scale-105' : ''}`} />
+                  <span className="text-[10px] font-mono uppercase tracking-wider whitespace-nowrap">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  navigator.vibrate?.(8);
+                } catch {
+                  // Ignore
+                }
+                setMoreSheetOpen((v) => !v);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-all ${
+                isMoreTabActive || moreSheetOpen
+                  ? 'hud-accent-text'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MoreHorizontal
+                className={`w-5 h-5 ${isMoreTabActive || moreSheetOpen ? 'hud-icon-glow' : ''}`}
+              />
+              <span className="text-[10px] font-mono uppercase tracking-wider whitespace-nowrap">
+                More
+              </span>
+            </button>
+          </nav>
+        </div>
       </div>
 
-      {/* Mobile "More" HUD Bottom Sheet */}
+      {/* Mobile "More" Holo Bottom Sheet */}
       {moreSheetOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex items-end"
+          className="lg:hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-end p-2.5"
           onClick={() => setMoreSheetOpen(false)}
         >
           <div
-            className="w-full hud-glass-elevated rounded-t-3xl p-5 pb-8 space-y-4 border-x-0 border-b-0"
+            className="w-full holo-panel-elevated p-5 pb-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
-                More modules
+              <span className="holo-heading text-xs uppercase text-slate-300">
+                System Modules
               </span>
               <button
                 type="button"
                 onClick={() => setMoreSheetOpen(false)}
                 aria-label="Close menu"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               {mobileMoreNav.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -2038,17 +2301,26 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      try {
+                        navigator.vibrate?.(8);
+                      } catch {
+                        // Ignore
+                      }
                       if (item.id === 'settings') setSettingsSubTab('general');
                       setActiveTab(item.id);
                       setMoreSheetOpen(false);
                     }}
-                    className={`min-h-[52px] px-4 rounded-2xl border flex items-center gap-3 text-sm font-semibold transition-all ${
+                    className={`min-h-[48px] px-3.5 border flex items-center gap-2.5 text-sm font-semibold transition-all ${
                       active
                         ? 'bg-[var(--hud-accent-soft)] border-[var(--hud-border-strong)] text-white'
-                        : 'border-white/10 bg-black/35 text-slate-200 hover:text-white'
+                        : 'border-white/10 bg-black/40 text-slate-200 hover:text-white'
                     }`}
                   >
-                    <Icon className={`w-5 h-5 shrink-0 ${active ? 'hud-accent-text' : 'text-slate-400'}`} />
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? 'hud-accent-text hud-icon-glow' : 'text-slate-400'
+                      }`}
+                    />
                     <span>{item.label}</span>
                   </button>
                 );
@@ -2057,6 +2329,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Quick Mode Picker Modal (Long-press any Orb) */}
+      <ModeQuickPicker
+        open={modePickerOpen}
+        currentMode={persona.mode}
+        onSelectMode={handleChangeMode}
+        onPreviewVoice={handlePreviewModeVoice}
+        onClose={() => setModePickerOpen(false)}
+      />
 
       {/* Mobile Slide-Over Chat History Drawer */}
       <HistoryDrawer

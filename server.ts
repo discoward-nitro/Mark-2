@@ -24,12 +24,16 @@ import {
 } from './server/auth.ts';
 import {
   addCustomOpenAIProvider,
+  clearTtsProvider,
   clearVideoProvider,
+  configureTtsProvider,
   configureVideoProvider,
+  getTtsProviderStatus,
   getVideoProviderStatus,
   invokeExternalVideoProvider,
   removeCustomOpenAIProvider,
   setFallbackOrder,
+  synthesizeCustomTts,
 } from './server/ai/customProviders.ts';
 import {
   discoverAllProviderModels,
@@ -80,6 +84,7 @@ import {
   listWebhooks,
   sendSignedWebhook,
 } from './server/core/webhooks.ts';
+import { fetchGitHubRepoZip } from './server/research/githubFetch.ts';
 import { readPublicWebpage } from './server/research/webResearch.ts';
 import {
   createYouTubeAuthUrl,
@@ -211,6 +216,7 @@ async function startServer() {
       recommendedDefaultModelId: getRecommendedDefaultModelId(),
       lastDiscoveryAt: getLastDiscoveryAt(),
       videoProvider: getVideoProviderStatus(),
+      ttsProvider: getTtsProviderStatus(),
       featureFlags: PHASE_FEATURE_FLAGS,
     });
   });
@@ -291,6 +297,79 @@ async function startServer() {
     }
     const result = await invokeExternalVideoProvider(prompt);
     res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // --- Part 2A: Optional Custom TTS Provider Routes ---
+  app.get('/api/providers/tts', requireOwnerSession, (_req, res) => {
+    res.json({ ttsProvider: getTtsProviderStatus() });
+  });
+
+  app.post('/api/providers/tts', requireOwnerSession, async (req, res) => {
+    const { name, baseUrl, apiKey, model, voice } = req.body ?? {};
+    const result = await configureTtsProvider({
+      name: typeof name === 'string' ? name : '',
+      baseUrl: typeof baseUrl === 'string' ? baseUrl : '',
+      apiKey: typeof apiKey === 'string' ? apiKey : '',
+      model: typeof model === 'string' ? model : '',
+      voice: typeof voice === 'string' ? voice : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ttsProvider: result.status });
+  });
+
+  app.delete('/api/providers/tts', requireOwnerSession, (_req, res) => {
+    clearTtsProvider();
+    res.json({ ttsProvider: getTtsProviderStatus() });
+  });
+
+  app.post('/api/tts/speak', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text || text.length > 1500) {
+      res.status(400).json({ error: 'Text must be between 1 and 1,500 characters.' });
+      return;
+    }
+    const voiceOverride = typeof req.body?.voice === 'string' ? req.body.voice.trim() : undefined;
+    const speed = typeof req.body?.speed === 'number' ? req.body.speed : undefined;
+
+    const result = await synthesizeCustomTts({ text, voiceOverride, speed });
+    if (!result.ok) {
+      res.status(result.statusCode || 502).json({
+        error: result.error,
+        ttsProvider: getTtsProviderStatus(),
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Sentinel-TTS-Usage', String(result.usageCount));
+    res.send(result.audioBuffer);
+  });
+
+  // --- Part 2B: SSRF-Protected Public GitHub Repo ZIP Fetcher ---
+  app.post('/api/skills/fetch-github', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!url || url.length > 400) {
+      res.status(400).json({ error: 'Enter a public GitHub repository URL (e.g. https://github.com/owner/repo).' });
+      return;
+    }
+    const fetched = await fetchGitHubRepoZip(url);
+    if (!fetched.ok) {
+      res.status(fetched.statusCode || 400).json({ error: fetched.error });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Repo-Label', encodeURIComponent(fetched.repoLabel));
+    res.setHeader('X-Canonical-Url', encodeURIComponent(fetched.canonicalUrl));
+    if (fetched.subPath) {
+      res.setHeader('X-Sub-Path', encodeURIComponent(fetched.subPath));
+    }
+    res.send(fetched.zipBuffer);
   });
 
   // --- Streaming Chat with Function Calling, Skills & Custom Agents ---

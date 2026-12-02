@@ -1,48 +1,67 @@
 @import "tailwindcss";
 
 @layer base {
+  /* MIX (Default) — Amber / Gold Neural Core HUD (#FFB300 / #FF8F00) */
   :root,
-  [data-mode="jarvis"],
   [data-mode="mix"] {
     color-scheme: dark;
-    --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-display: 'Orbitron', 'Rajdhani', 'Exo 2', system-ui, sans-serif;
+    --font-sans: 'Exo 2', 'Rajdhani', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
 
-    /* Sky-blue / cyan HUD on near-black navy (Zero yellow or orange) */
-    --hud-bg: #05080F;
-    --hud-panel: rgba(9, 16, 29, 0.82);
-    --hud-panel-solid: #09101D;
-    --hud-panel-elevated: rgba(13, 24, 42, 0.90);
-    --hud-border: rgba(79, 195, 247, 0.22);
-    --hud-border-strong: rgba(129, 212, 250, 0.50);
-    --hud-accent: #4FC3F7;
-    --hud-accent-light: #81D4FA;
-    --hud-accent-hot: #E1F5FE;
-    --hud-accent-strong: #0284C7;
-    --hud-accent-soft: rgba(79, 195, 247, 0.14);
-    --hud-accent-glow: rgba(79, 195, 247, 0.34);
-    --hud-grid-line: rgba(79, 195, 247, 0.055);
-    --hud-user-bubble: rgba(2, 132, 199, 0.26);
-    --hud-user-border: rgba(129, 212, 250, 0.44);
+    --hud-bg: #070503;
+    --hud-panel: rgba(20, 14, 7, 0.72);
+    --hud-panel-solid: #120C06;
+    --hud-panel-elevated: rgba(26, 17, 8, 0.88);
+    --hud-border: rgba(255, 179, 0, 0.30);
+    --hud-border-strong: rgba(255, 179, 0, 0.65);
+    --hud-accent: #FFB300;
+    --hud-accent-light: #FFD54F;
+    --hud-accent-hot: #FFF8E1;
+    --hud-accent-strong: #FF8F00;
+    --hud-accent-soft: rgba(255, 179, 0, 0.14);
+    --hud-accent-glow: rgba(255, 160, 0, 0.44);
+    --hud-grid-line: rgba(255, 179, 0, 0.045);
+    --hud-user-bubble: rgba(255, 143, 0, 0.12);
+    --hud-user-border: rgba(255, 179, 0, 0.52);
   }
 
+  /* JARVIS — Electric Blue Crystalline Plasma HUD (#00B8FF / #7DF9FF) */
+  [data-mode="jarvis"] {
+    --hud-bg: #030912;
+    --hud-panel: rgba(7, 19, 34, 0.72);
+    --hud-panel-solid: #071220;
+    --hud-panel-elevated: rgba(10, 26, 46, 0.88);
+    --hud-border: rgba(0, 184, 255, 0.30);
+    --hud-border-strong: rgba(125, 249, 255, 0.65);
+    --hud-accent: #00B8FF;
+    --hud-accent-light: #7DF9FF;
+    --hud-accent-hot: #E0FAFF;
+    --hud-accent-strong: #0284C7;
+    --hud-accent-soft: rgba(0, 184, 255, 0.14);
+    --hud-accent-glow: rgba(0, 184, 255, 0.46);
+    --hud-grid-line: rgba(0, 184, 255, 0.045);
+    --hud-user-bubble: rgba(0, 184, 255, 0.14);
+    --hud-user-border: rgba(125, 249, 255, 0.52);
+  }
+
+  /* ULTRON — Crimson Orbital Gyroscope HUD (#FF1744 / #B71C1C) */
   [data-mode="ultron"] {
-    --hud-bg: #0B0507;
-    --hud-panel: rgba(24, 9, 13, 0.84);
-    --hud-panel-solid: #18090D;
-    --hud-panel-elevated: rgba(36, 12, 18, 0.92);
-    --hud-border: rgba(239, 68, 68, 0.28);
-    --hud-border-strong: rgba(248, 113, 113, 0.56);
-    --hud-accent: #EF4444;
-    --hud-accent-light: #F87171;
-    --hud-accent-hot: #FEE2E2;
-    --hud-accent-strong: #DC2626;
-    --hud-accent-soft: rgba(239, 68, 68, 0.16);
-    --hud-accent-glow: rgba(239, 68, 68, 0.38);
-    --hud-grid-line: rgba(239, 68, 68, 0.06);
-    --hud-user-bubble: rgba(185, 28, 28, 0.28);
-    --hud-user-border: rgba(248, 113, 113, 0.46);
+    --hud-bg: #0B0305;
+    --hud-panel: rgba(24, 7, 11, 0.74);
+    --hud-panel-solid: #16060A;
+    --hud-panel-elevated: rgba(34, 9, 15, 0.90);
+    --hud-border: rgba(255, 23, 68, 0.32);
+    --hud-border-strong: rgba(255, 82, 112, 0.68);
+    --hud-accent: #FF1744;
+    --hud-accent-light: #FF6E85;
+    --hud-accent-hot: #FFE5EA;
+    --hud-accent-strong: #B71C1C;
+    --hud-accent-soft: rgba(255, 23, 68, 0.16);
+    --hud-accent-glow: rgba(255, 23, 68, 0.48);
+    --hud-grid-line: rgba(255, 23, 68, 0.05);
+    --hud-user-bubble: rgba(183, 28, 28, 0.20);
+    --hud-user-border: rgba(255, 23, 68, 0.56);
   }
 
   html,
@@ -52,8 +71,9 @@
     background-color: var(--hud-bg);
     color: #F1F5F9;
     font-family: var(--font-sans);
-    letter-spacing: 0.01em;
+    letter-spacing: 0.015em;
     overscroll-behavior-y: none;
+    transition: background-color 480ms cubic-bezier(0.22, 1, 0.36, 1), color 320ms ease;
   }
 
   h1,
@@ -71,42 +91,312 @@
   }
 }
 
-/* Subtle Sci-Fi HUD Grid & Scanlines */
+/* Deep Space Holographic Scene Base (HoloBackground renders living particles over this) */
 .hud-canvas {
   background-color: var(--hud-bg);
   background-image:
-    radial-gradient(circle at 50% 0%, var(--hud-accent-soft), transparent 52%),
+    radial-gradient(circle at 50% 36%, var(--hud-accent-soft), transparent 58%),
     linear-gradient(to right, var(--hud-grid-line) 1px, transparent 1px),
     linear-gradient(to bottom, var(--hud-grid-line) 1px, transparent 1px);
-  background-size: 100% 100%, 36px 36px, 36px 36px;
-  transition: background-color 280ms ease;
+  background-size: 100% 100%, 44px 44px, 44px 44px;
+  transition: background-color 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hud-scanlines {
   background-image: repeating-linear-gradient(
     to bottom,
-    rgba(255, 255, 255, 0.016) 0px,
-    rgba(255, 255, 255, 0.016) 1px,
+    rgba(255, 255, 255, 0.012) 0px,
+    rgba(255, 255, 255, 0.012) 1px,
     transparent 1px,
     transparent 4px
   );
 }
 
-.hud-glass {
-  background-color: var(--hud-panel);
+/* Mode Change Ambient Color-Morph Pulse */
+@keyframes modeMorphPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  35% {
+    opacity: 0.55;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+.mode-morph-flash {
+  background: radial-gradient(circle at 50% 40%, var(--hud-accent-glow), transparent 64%);
+  animation: modeMorphPulse 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Futuristic Chamfered Cut-Corner Holographic Panels */
+.holo-panel {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    var(--hud-panel),
+    rgba(6, 10, 16, 0.66)
+  );
+  clip-path: polygon(
+    12px 0,
+    100% 0,
+    100% calc(100% - 12px),
+    calc(100% - 12px) 100%,
+    0 100%,
+    0 12px
+  );
   border: 1px solid var(--hud-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  transition: border-color 240ms ease, background-color 240ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 0 22px -12px var(--hud-accent-glow),
+    0 10px 28px -16px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition:
+    border-color 360ms ease,
+    background-color 360ms ease,
+    box-shadow 360ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.holo-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 24px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--hud-accent-light), transparent);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.holo-panel-elevated {
+  position: relative;
+  background: linear-gradient(
+    155deg,
+    var(--hud-panel-elevated),
+    rgba(6, 10, 16, 0.84)
+  );
+  clip-path: polygon(
+    14px 0,
+    100% 0,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    0 100%,
+    0 14px
+  );
+  border: 1px solid var(--hud-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 0 28px -12px var(--hud-accent-glow),
+    0 16px 40px -14px rgba(0, 0, 0, 0.88);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  transition:
+    border-color 360ms ease,
+    background-color 360ms ease,
+    box-shadow 360ms ease;
+}
+
+.holo-panel-elevated::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 18px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--hud-accent-hot), var(--hud-accent), transparent);
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+/* Upgrade existing hud-glass surfaces with holographic translucent depth & glowing hairline */
+.hud-glass {
+  background: linear-gradient(155deg, var(--hud-panel), rgba(5, 8, 14, 0.68));
+  border: 1px solid var(--hud-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 22px -14px var(--hud-accent-glow);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition: border-color 360ms ease, background-color 360ms ease, box-shadow 360ms ease;
 }
 
 .hud-glass-elevated {
-  background-color: var(--hud-panel-elevated);
+  background: linear-gradient(155deg, var(--hud-panel-elevated), rgba(5, 8, 14, 0.85));
   border: 1px solid var(--hud-border-strong);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 0 28px -12px var(--hud-accent-glow);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  transition: border-color 360ms ease, background-color 360ms ease, box-shadow 360ms ease;
 }
 
+.holo-heading {
+  font-family: var(--font-display);
+  letter-spacing: 0.1em;
+  text-shadow: 0 0 16px var(--hud-accent-glow);
+  transition: text-shadow 380ms ease, color 320ms ease;
+}
+
+.hud-label {
+  font-family: var(--font-display);
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.16em;
+}
+
+/* Open-Text Holographic Chat Messages (Thin Glowing Accent Bar, No Boxed Bubbles) */
+.holo-msg-assistant {
+  position: relative;
+  border-left: 2px solid var(--hud-accent);
+  background: linear-gradient(
+    90deg,
+    var(--hud-accent-soft) 0%,
+    rgba(255, 255, 255, 0.015) 26%,
+    transparent 88%
+  );
+  padding: 0.35rem 0.25rem 0.45rem 0.9rem;
+  box-shadow: -8px 0 22px -12px var(--hud-accent-glow);
+  transition: border-color 380ms ease, box-shadow 380ms ease;
+}
+
+.holo-msg-user {
+  position: relative;
+  border-right: 2px solid var(--hud-border-strong);
+  background: linear-gradient(
+    270deg,
+    var(--hud-user-bubble) 0%,
+    rgba(255, 255, 255, 0.01) 42%,
+    transparent 100%
+  );
+  padding: 0.35rem 0.9rem 0.45rem 0.4rem;
+  text-align: right;
+  transition: border-color 380ms ease;
+}
+
+/* Light Scan / Glitch Typing Effect for SENTINEL Replies */
+@keyframes holoScanSweep {
+  0% {
+    background-position: 0% -120%;
+    text-shadow: 0 0 0 transparent;
+  }
+  30% {
+    text-shadow: 1px 0 6px var(--hud-accent-glow), -1px 0 2px rgba(255, 255, 255, 0.25);
+  }
+  65% {
+    text-shadow: 0 0 8px var(--hud-accent-glow);
+  }
+  100% {
+    background-position: 0% 220%;
+    text-shadow: 0 0 0 transparent;
+  }
+}
+
+@keyframes holoCursorPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 10px var(--hud-accent);
+  }
+  50% {
+    opacity: 0.2;
+    box-shadow: 0 0 2px var(--hud-accent);
+  }
+}
+
+.holo-glitch-reveal {
+  animation: holoScanSweep 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.holo-streaming-text {
+  background-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.07) 48%,
+    var(--hud-accent-soft) 50%,
+    transparent 56%
+  );
+  background-size: 100% 220%;
+  animation: holoScanSweep 1.35s linear infinite;
+}
+
+.holo-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 4px;
+  vertical-align: -2px;
+  background-color: var(--hud-accent-light);
+  animation: holoCursorPulse 0.72s steps(2, end) infinite;
+}
+
+/* Spring Pull-Up Holo Sheet */
+.holo-sheet {
+  background: linear-gradient(
+    180deg,
+    rgba(9, 13, 21, 0.84) 0%,
+    rgba(5, 8, 13, 0.94) 100%
+  );
+  border-top: 1px solid var(--hud-border-strong);
+  box-shadow:
+    0 -14px 44px -14px rgba(0, 0, 0, 0.86),
+    0 -1px 22px -6px var(--hud-accent-glow);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  transition:
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 360ms ease,
+    box-shadow 360ms ease;
+}
+
+/* Floating Glass Bottom Nav Bar */
+.holo-nav-float {
+  background: linear-gradient(
+    160deg,
+    rgba(10, 15, 24, 0.78),
+    rgba(5, 8, 14, 0.88)
+  );
+  border: 1px solid var(--hud-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 12px 32px -8px rgba(0, 0, 0, 0.85),
+    0 0 24px -10px var(--hud-accent-glow);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% 100%,
+    0 100%,
+    0 14px
+  );
+  transition: border-color 360ms ease, box-shadow 360ms ease;
+}
+
+/* Slim Status Ticker */
+@keyframes holoTickerGlow {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.holo-ticker-dot {
+  background-color: var(--hud-accent-light);
+  box-shadow: 0 0 10px var(--hud-accent);
+  animation: holoTickerGlow 2.2s ease-in-out infinite;
+}
+
+/* Legacy fallback classes kept compatible */
 .hud-readout-assistant {
   background-color: var(--hud-panel);
   border: 1px solid var(--hud-border);
@@ -120,10 +410,19 @@
 }
 
 .hud-accent-btn {
-  background-color: var(--hud-accent-strong);
+  background: linear-gradient(135deg, var(--hud-accent-strong), var(--hud-accent));
+  color: #06090F;
+  font-weight: 700;
+  box-shadow: 0 0 20px -4px var(--hud-accent-glow);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 180ms ease,
+    background 320ms ease,
+    box-shadow 320ms ease;
+}
+
+[data-mode="ultron"] .hud-accent-btn {
   color: #FFFFFF;
-  box-shadow: 0 0 18px -4px var(--hud-accent-glow);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, background-color 200ms ease;
 }
 
 .hud-accent-btn:hover:not(:disabled) {
@@ -131,11 +430,16 @@
 }
 
 .hud-accent-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .hud-accent-text {
-  color: var(--hud-accent);
+  color: var(--hud-accent-light);
+  transition: color 340ms ease;
+}
+
+.hud-icon-glow {
+  filter: drop-shadow(0 0 8px var(--hud-accent-glow));
 }
 
 .pb-safe {
@@ -148,8 +452,8 @@
 
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -157,12 +461,21 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.2);
+  background: rgba(148, 163, 184, 0.22);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.34);
+  background: rgba(148, 163, 184, 0.38);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

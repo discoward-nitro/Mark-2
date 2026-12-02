@@ -10,10 +10,12 @@ import {
   Download,
   Film,
   LogOut,
+  Mic,
   Plus,
   RefreshCw,
   Settings as SettingsIcon,
   Shield,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -21,18 +23,25 @@ import {
 } from 'lucide-react';
 import type { ActivityKind, ActivityLogEntry } from '../../shared/activityLog';
 import { PHASE_FEATURE_FLAGS } from '../../shared/featureFlags';
-import type { MemoryAutoSaveMode, PersonaConfig } from '../../shared/persona';
+import {
+  MODE_META,
+  type AssistantMode,
+  type MemoryAutoSaveMode,
+  type PersonaConfig,
+} from '../../shared/persona';
 import type {
   AvailableModelOption,
   ProviderDiagnostic,
   ProviderErrorCode,
   VideoProviderStatus,
 } from '../../shared/phases';
+import type { CustomTtsStatus, VoicePackClipMeta } from '../../shared/workflows';
 import type { VoiceOption } from '../hooks/useSpeech';
-import { ModeSwitcher } from './ModeSwitcher';
+import { CoreLogo } from './CoreLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VoiceStudioPanel } from './VoiceStudioPanel';
 
-export type SettingsSubTab = 'general' | 'models' | 'video' | 'activity';
+export type SettingsSubTab = 'general' | 'modes' | 'voice' | 'models' | 'video' | 'activity';
 
 interface SettingsViewProps {
   initialSubTab?: SettingsSubTab;
@@ -43,20 +52,28 @@ interface SettingsViewProps {
   lastDiscoveryAt: number;
   modelsLoading: boolean;
   videoProvider: VideoProviderStatus;
+  ttsProvider: CustomTtsStatus;
+  voiceClips: VoicePackClipMeta[];
   activityLog: ActivityLogEntry[];
   sessionToken: string;
   availableVoices: VoiceOption[];
   ttsSupported: boolean;
   isSpeaking: boolean;
+  speakingMessageId: string | null;
   firebaseConfigured: boolean;
   firebaseUserEmail: string | null;
   firebaseSyncStatus: string;
   onUpdatePersona: (next: PersonaConfig) => Promise<void> | void;
   onModelsUpdated: (models: AvailableModelOption[]) => void;
   onVideoProviderUpdated: (status: VideoProviderStatus) => void;
+  onTtsProviderUpdated: (status: CustomTtsStatus) => void;
+  onVoiceClipsChanged: (clips: VoicePackClipMeta[]) => void;
   onRefreshModels: (forceRefresh?: boolean) => Promise<void>;
   onClearActivityLog: () => void;
   onTestVoice: () => void;
+  onPreviewModeVoice?: (mode: AssistantMode) => void;
+  onTestCustomTts: () => void;
+  onPlayClip: (clipId: string) => Promise<boolean>;
   onStopSpeaking: () => void;
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
@@ -149,20 +166,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   lastDiscoveryAt,
   modelsLoading,
   videoProvider,
+  ttsProvider,
+  voiceClips,
   activityLog,
   sessionToken,
   availableVoices,
   ttsSupported,
   isSpeaking,
+  speakingMessageId,
   firebaseConfigured,
   firebaseUserEmail,
   firebaseSyncStatus,
   onUpdatePersona,
   onModelsUpdated,
   onVideoProviderUpdated,
+  onTtsProviderUpdated,
+  onVoiceClipsChanged,
   onRefreshModels,
   onClearActivityLog,
   onTestVoice,
+  onPreviewModeVoice,
+  onTestCustomTts,
+  onPlayClip,
   onStopSpeaking,
   onGoogleSignIn,
   onGoogleSignOut,
@@ -374,13 +399,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
         </div>
 
-        {/* 4 Inner Settings Sub-Tabs */}
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl hud-glass">
+        {/* 6 Inner Settings Sub-Tabs (General, Modes, Voice Studio, Models, Video, Activity) */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 holo-panel">
           {(
             [
               { id: 'general', label: 'General', icon: SettingsIcon },
+              { id: 'modes', label: 'Modes', icon: Sparkles },
+              { id: 'voice', label: 'Voice', icon: Mic },
               { id: 'models', label: 'Models', icon: Cpu },
-              { id: 'video', label: 'Video API', icon: Film },
+              { id: 'video', label: 'Video', icon: Film },
               { id: 'activity', label: 'Activity', icon: Activity },
             ] as const
           ).map((t) => {
@@ -391,7 +418,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
+                className={`min-h-[42px] px-1.5 text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
                   active ? 'hud-accent-btn' : 'text-slate-400 hover:text-white hover:bg-white/5'
                 }`}
               >
@@ -403,7 +430,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {feedback && (
-          <div className="hud-glass-elevated rounded-xl px-4 py-3 text-xs sm:text-sm text-slate-100 flex items-center justify-between gap-3">
+          <div className="holo-panel-elevated px-4 py-3 text-xs sm:text-sm text-slate-100 flex items-center justify-between gap-3">
             <span>{feedback}</span>
             <button
               type="button"
@@ -418,11 +445,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* ===================== SUB-TAB 1: GENERAL ===================== */}
         {subTab === 'general' && (
           <div className="space-y-5">
-            {/* Style Mode Quick Control */}
-            <section className="hud-glass rounded-2xl p-4 sm:p-5 space-y-3">
+            {/* Character Persona Toggle + Shortcut to Modes */}
+            <section className="holo-panel p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="space-y-0.5">
-                  <h2 className="text-base font-semibold text-white">HUD mode &amp; persona</h2>
+                  <h2 className="holo-heading text-sm font-bold text-white uppercase">
+                    Character persona
+                  </h2>
                   <p className="text-xs text-slate-400">
                     Style only. Permissions and safety rules never change between modes.
                   </p>
@@ -448,10 +477,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                 </button>
               </div>
-              <ModeSwitcher
-                mode={persona.mode}
-                onChange={(mode) => void onUpdatePersona({ ...persona, mode })}
-              />
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10 text-xs">
+                <span className="text-slate-300">
+                  Switch orbs, themes, voices &amp; alignments in{' '}
+                  <strong className="text-white">Modes</strong>, by long-pressing the orb, or by
+                  saying &ldquo;switch to ULTRON&rdquo;.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('modes')}
+                  className="min-h-[36px] px-3 hud-accent-btn text-xs uppercase font-display tracking-wider shrink-0"
+                >
+                  Open Modes
+                </button>
+              </div>
             </section>
 
             {/* Memory Auto-Save */}
@@ -580,6 +619,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSubTab('voice')}
+                  className="min-h-[44px] px-4 hud-accent-btn text-xs font-display font-bold uppercase tracking-wider flex items-center gap-2"
+                >
+                  <Mic className="w-4 h-4" />
+                  <span>Open Voice Studio ({voiceClips.length} clips)</span>
+                </button>
                 <button
                   type="button"
                   disabled={!ttsSupported}
@@ -822,7 +869,160 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        {/* ===================== SUB-TAB 2: MODELS & FALLBACK (STEP 9) ===================== */}
+        {/* ===================== SUB-TAB 2: MODES (3 BIG LIVE ORB PREVIEW CARDS) ===================== */}
+        {subTab === 'modes' && (
+          <div className="space-y-4">
+            <div className="holo-panel p-4 space-y-1">
+              <h2 className="holo-heading text-sm font-bold text-white uppercase">
+                Neural Core Modes
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Each mode shifts the live 3D particle orb, holographic color theme, voice preset, and
+                personality. Permissions, approval gates, and Kind Mode safety never change. You can
+                also long-press the orb or say &ldquo;switch to ULTRON&rdquo;, &ldquo;JARVIS&rdquo;, or
+                &ldquo;MIX&rdquo;.
+              </p>
+            </div>
+
+            <div className="grid gap-4">
+              {(['jarvis', 'mix', 'ultron'] as AssistantMode[]).map((modeKey) => {
+                const meta = MODE_META[modeKey];
+                const active = persona.mode === modeKey;
+                return (
+                  <section
+                    key={modeKey}
+                    className="holo-panel-elevated p-4 sm:p-5 transition-all"
+                    style={{
+                      borderColor: active ? meta.accentHex : 'rgba(255,255,255,0.14)',
+                      boxShadow: active
+                        ? `inset 0 0 32px -14px ${meta.accentHex}70, 0 0 28px -12px ${meta.accentHex}85`
+                        : undefined,
+                    }}
+                  >
+                    <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
+                      {/* Live Frameless Animated 3D Orb Preview */}
+                      <div className="shrink-0 flex items-center justify-center">
+                        <CoreLogo
+                          mode={modeKey}
+                          state={active ? 'thinking' : 'idle'}
+                          size={112}
+                          label={`${meta.label} live orb preview`}
+                        />
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                        <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
+                            <h3
+                              className="font-display text-lg font-bold tracking-wider"
+                              style={{
+                                color: meta.accentHex,
+                                textShadow: `0 0 14px ${meta.accentHex}66`,
+                              }}
+                            >
+                              {meta.label}
+                            </h3>
+                            <span
+                              className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 border"
+                              style={{
+                                borderColor: `${meta.accentHex}66`,
+                                backgroundColor: `${meta.accentHex}1A`,
+                                color: meta.accentHex,
+                              }}
+                            >
+                              {meta.alignment}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            {meta.themeLabel}
+                          </span>
+                        </div>
+
+                        <p className="text-sm text-slate-200 leading-relaxed">{meta.shortDesc}</p>
+
+                        <div className="text-[11px] font-mono text-slate-400">
+                          Voice preset: {meta.voiceSummary}
+                        </div>
+
+                        <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                navigator.vibrate?.(12);
+                              } catch {
+                                // Ignore
+                              }
+                              void onUpdatePersona({ ...persona, mode: modeKey });
+                              setFeedback(`Shifted core to ${meta.label} (${meta.alignment}).`);
+                            }}
+                            className="min-h-[42px] px-5 text-xs font-display font-bold uppercase tracking-wider flex items-center gap-2 transition-all"
+                            style={
+                              active
+                                ? {
+                                    backgroundColor: `${meta.accentHex}28`,
+                                    border: `1px solid ${meta.accentHex}`,
+                                    color: meta.accentHex,
+                                  }
+                                : {
+                                    backgroundColor: meta.accentHex,
+                                    color: modeKey === 'ultron' ? '#FFFFFF' : '#05080F',
+                                    boxShadow: `0 0 18px -4px ${meta.accentHex}99`,
+                                  }
+                            }
+                          >
+                            {active ? (
+                              <>
+                                <Check className="w-4 h-4" />
+                                <span>Active Mode</span>
+                              </>
+                            ) : (
+                              <span>Activate {meta.label}</span>
+                            )}
+                          </button>
+
+                          {ttsSupported && onPreviewModeVoice && (
+                            <button
+                              type="button"
+                              onClick={() => onPreviewModeVoice(modeKey)}
+                              className="min-h-[42px] px-3.5 border border-white/15 bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-200 flex items-center gap-1.5"
+                            >
+                              <Volume2 className="w-4 h-4" />
+                              <span>Preview voice</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ===================== SUB-TAB 3: VOICE STUDIO (PART 2A) ===================== */}
+        {subTab === 'voice' && (
+          <VoiceStudioPanel
+            persona={persona}
+            sessionToken={sessionToken}
+            availableVoices={availableVoices}
+            ttsSupported={ttsSupported}
+            isSpeaking={isSpeaking}
+            speakingMessageId={speakingMessageId}
+            voiceClips={voiceClips}
+            ttsProvider={ttsProvider}
+            onUpdatePersona={onUpdatePersona}
+            onVoiceClipsChanged={onVoiceClipsChanged}
+            onTtsProviderUpdated={onTtsProviderUpdated}
+            onPreviewModeVoice={(modeKey) => onPreviewModeVoice?.(modeKey)}
+            onTestCustomTts={onTestCustomTts}
+            onPlayClip={onPlayClip}
+            onStopSpeaking={onStopSpeaking}
+          />
+        )}
+
+        {/* ===================== SUB-TAB 4: MODELS & FALLBACK (STEP 9) ===================== */}
         {subTab === 'models' && (
           <div className="space-y-5">
             {/* Live Provider Key & List-Models Discovery */}

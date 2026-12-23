@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   Plus,
   Settings,
+  Shield,
   Sparkles,
   UserRound,
   Wrench,
@@ -20,6 +21,7 @@ import {
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import type { ActivityKind, ActivityLogEntry, ActivityStatus } from '../shared/activityLog';
 import type { CustomAgent } from '../shared/agents';
+import { mergeMark2SpecialistAgents } from '../shared/mark2';
 import {
   chunkKnowledgeText,
   consolidateMemories,
@@ -80,6 +82,7 @@ import { CoreLogo } from './components/CoreLogo';
 import { EvolveView } from './components/EvolveView';
 import { HistoryDrawer, HistoryList } from './components/HistoryDrawer';
 import { HoloBackground } from './components/HoloBackground';
+import { Mark2CommandCenter } from './components/Mark2CommandCenter';
 import { MemoryView } from './components/MemoryView';
 import { ModeQuickPicker } from './components/ModeQuickPicker';
 import { OpsHubView, type OpsSubTab } from './components/OpsHubView';
@@ -163,6 +166,7 @@ import {
 
 type TabId =
   | 'chat'
+  | 'mark2'
   | 'memory'
   | 'skills'
   | 'agents'
@@ -227,7 +231,7 @@ const DEFAULT_TTS_PROVIDER: CustomTtsStatus = {
   usageCount: 0,
 };
 
-const MORE_TABS: TabId[] = ['memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
+const MORE_TABS: TabId[] = ['mark2', 'memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
 
 function detectModeSwitchCommand(input: string): AssistantMode | null {
   const cleaned = input.trim().toLowerCase();
@@ -276,7 +280,9 @@ export default function App() {
   const [reminders, setReminders] = useState<ReminderItem[]>(() => loadLocalReminders());
   const [goals, setGoals] = useState<GoalItem[]>(() => loadLocalGoals());
   const [skills, setSkills] = useState<Skill[]>(() => loadLocalSkills());
-  const [agents, setAgents] = useState<CustomAgent[]>(() => loadLocalAgents());
+  const [agents, setAgents] = useState<CustomAgent[]>(() =>
+    mergeMark2SpecialistAgents(loadLocalAgents())
+  );
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
   const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(() => loadLocalActivityLog());
   const [conversations, setConversations] = useState<Conversation[]>(() => loadLocalConversations());
@@ -1745,6 +1751,7 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'mark2', label: 'Mark-2', icon: Shield },
     { id: 'skills', label: 'Skills', icon: Wrench },
     { id: 'agents', label: 'Agents', icon: Bot },
     { id: 'studio', label: 'Studio', icon: Clapperboard },
@@ -1773,6 +1780,7 @@ export default function App() {
 
   const tabTitles: Record<TabId, string> = {
     chat: activeAgent ? activeAgent.name : activeConversation?.title || persona.name,
+    mark2: 'Mark-2 Command Center',
     memory: 'Memory & RAG Vault',
     skills: 'Skills',
     agents: 'Agent Forge',
@@ -2005,6 +2013,33 @@ export default function App() {
               limitProof={limitProof}
               visionAllowed={policyMap.vision_upload !== 'deny'}
               onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
+
+          {activeTab === 'mark2' && (
+            <Mark2CommandCenter
+              sessionToken={sessionToken}
+              isOnline={isOnline}
+              models={models}
+              agents={agents}
+              memoriesCount={memories.length}
+              knowledgeDocsCount={knowledgeDocs.length}
+              enabledSkillsCount={enabledSkillsCount}
+              openRemindersCount={openRemindersCount}
+              activityLog={activityLog}
+              videoProvider={videoProvider}
+              ttsProvider={ttsProvider}
+              onChatWithAgent={handleChatWithAgent}
+              onOpenSettingsTab={(sub) => {
+                setSettingsSubTab(sub);
+                setActiveTab('settings');
+              }}
+              onOpenOpsTab={() => setActiveTab('ops')}
+              onLockApp={handleLockApp}
+              onRevokeAllSessions={handleRevokeAllSessions}
+              onLogActivity={(title, details, status) =>
+                appendActivityLog({ kind: 'system', title, details, status })
+              }
             />
           )}
 

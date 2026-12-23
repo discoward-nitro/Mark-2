@@ -48,6 +48,9 @@ import {
   getProviderDiagnostics,
   getRecommendedDefaultModelId,
   orchestrateMultiAgent,
+  runAiLabComparison,
+  runCyberCoreAnalysis,
+  runDigitalTwinSimulation,
   streamChatWithFallback,
   suggestSkillFromPatterns,
   summarizeConversationEpisodic,
@@ -85,6 +88,7 @@ import {
   sendSignedWebhook,
 } from './server/core/webhooks.ts';
 import { fetchGitHubRepoZip } from './server/research/githubFetch.ts';
+import { assertSafePublicUrl } from './server/research/ssrfGuard.ts';
 import { readPublicWebpage } from './server/research/webResearch.ts';
 import {
   createYouTubeAuthUrl,
@@ -94,6 +98,7 @@ import {
   uploadVideoToYouTube,
 } from './server/youtube.ts';
 import { PHASE_FEATURE_FLAGS } from './shared/featureFlags.ts';
+import { BASE_MARK2_CAPABILITIES, type Mark2CapabilityEntry } from './shared/mark2.ts';
 import { inspectMemorySafety } from './shared/memoryGuard.ts';
 import { sanitizeMoodState } from './shared/mood.ts';
 import { buildSystemInstruction, type AssistantMode } from './shared/persona.ts';
@@ -1106,6 +1111,290 @@ async function startServer() {
     }
     emitRuntimeEvent('system', 'Owner reset circuit breakers.');
     res.json({ ok: true, circuits: getAllCircuitStates() });
+  });
+
+  // --- MARK-2: Master Control Protocol, CyberCore (Authorized Only), Digital Twin & AI Lab ---
+  app.get('/api/mark2/capabilities', requireOwnerSession, async (req, res) => {
+    if (req.query.refresh === '1' || getLastDiscoveryAt() === 0) {
+      await discoverAllProviderModels().catch(() => undefined);
+    }
+    const providers = getProviderDiagnostics();
+    const models = getAvailableModels();
+    const video = getVideoProviderStatus();
+    const tts = getTtsProviderStatus();
+    const youtube = getYouTubeStatus();
+    const telemetry = getRuntimeTelemetry();
+    const circuits = getAllCircuitStates();
+    const workingProviders = providers.filter((p) => p.status === 'ok').length;
+    const anyAiReady = workingProviders > 0 && models.some((m) => m.available);
+
+    const capabilities: Mark2CapabilityEntry[] = BASE_MARK2_CAPABILITIES.map((cap) => {
+      if (cap.id === 'intel_research') {
+        return {
+          ...cap,
+          state: anyAiReady ? 'available' : 'unavailable',
+          engine: anyAiReady
+            ? `${workingProviders} live AI provider(s) + DuckDuckGo/Wikipedia`
+            : 'No live AI provider verified (check Settings > Models)',
+        };
+      }
+      if (cap.id === 'video_gen') {
+        return video.configured
+          ? {
+              ...cap,
+              state: 'available',
+              engine: `Canvas Maker (free) + BYO Video API (${video.name || 'configured'})`,
+              requirementNote: 'External video API uses your configured BYO endpoint.',
+            }
+          : cap;
+      }
+      if (cap.id === 'audio_voice') {
+        return tts.configured
+          ? {
+              ...cap,
+              state: 'available',
+              engine: `Voice Studio + Web Speech + Custom TTS (${tts.name || 'configured'})`,
+            }
+          : cap;
+      }
+      if (cap.id === 'digital_ops') {
+        return {
+          ...cap,
+          engine: `/api/tick + ${listWebhooks().length} Webhook(s) + YouTube: ${youtube.connected ? 'connected' : youtube.configured ? 'ready' : 'not set'}`,
+        };
+      }
+      if (cap.id === 'digital_twin' && !anyAiReady) {
+        return { ...cap, state: 'unavailable', requirementNote: 'Needs a live AI provider configured in Settings > Models.' };
+      }
+      return cap;
+    });
+
+    res.json({
+      inspectedAt: Date.now(),
+      capabilities,
+      summary: {
+        implemented: capabilities.filter((c) => c.state === 'implemented').length,
+        available: capabilities.filter((c) => c.state === 'available').length,
+        experimental: capabilities.filter((c) => c.state === 'experimental').length,
+        unavailable: capabilities.filter((c) => c.state === 'unavailable').length,
+        total: capabilities.length,
+      },
+      runtime: {
+        workingProviders,
+        totalModels: models.length,
+        openCircuits: circuits.filter((c) => c.state !== 'closed').length,
+        youtubeConnected: youtube.connected,
+        videoApiConfigured: video.configured,
+        customTtsConfigured: tts.configured,
+        webhooksCount: listWebhooks().length,
+        scheduledTasksCount: listScheduledTasks().length,
+        telemetry,
+      },
+    });
+  });
+
+  app.post('/api/mark2/digital-twin', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const proposal = typeof req.body?.proposal === 'string' ? req.body.proposal.trim() : '';
+    const context = typeof req.body?.context === 'string' ? req.body.context.trim() : '';
+    const constraints = typeof req.body?.constraints === 'string' ? req.body.constraints.trim() : '';
+    if (!proposal || proposal.length > 2000) {
+      res.status(400).json({ error: 'Proposal must be between 1 and 2,000 characters.' });
+      return;
+    }
+    try {
+      const sim = await runDigitalTwinSimulation({ proposal, context, constraints });
+      emitRuntimeEvent('system', 'Digital Twin simulation completed.');
+      res.json({ simulation: sim });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Digital Twin simulation failed.' });
+    }
+  });
+
+  app.post('/api/mark2/cybercore', requireOwnerSession, aiRateLimit, async (req, res) => {
+    if (req.body?.authorizedTargetConfirmed !== true) {
+      res.status(403).json({
+        error: 'Authorization confirmation required. Confirm you own or have explicit permission to assess this target.',
+      });
+      return;
+    }
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : '';
+
+    if (mode === 'passive_headers') {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!rawUrl || rawUrl.length > 500) {
+        res.status(400).json({ error: 'Enter a valid public https:// or http:// URL.' });
+        return;
+      }
+
+      let currentUrl = rawUrl;
+      let response: Response | null = null;
+      for (let hop = 0; hop <= 2; hop += 1) {
+        const safety = await assertSafePublicUrl(currentUrl);
+        if (!safety.safe || !safety.normalizedUrl) {
+          res.status(400).json({ error: safety.reason || 'URL blocked by SSRF safety guard.' });
+          return;
+        }
+        currentUrl = safety.normalizedUrl;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const resp = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'SENTINEL-CyberCore-PassiveCheck/2.0' },
+          });
+          await resp.body?.cancel().catch(() => undefined);
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc || hop === 2) {
+              response = resp;
+              break;
+            }
+            currentUrl = new URL(loc, currentUrl).toString();
+            continue;
+          }
+          response = resp;
+          break;
+        } catch (err) {
+          res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to reach target URL.' });
+          return;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (!response) {
+        res.status(502).json({ error: 'No HTTP response received.' });
+        return;
+      }
+
+      const h = response.headers;
+      const isHttps = currentUrl.startsWith('https://');
+      const hsts = h.get('strict-transport-security') || '';
+      const csp = h.get('content-security-policy') || '';
+      const xcto = h.get('x-content-type-options') || '';
+      const xfo = h.get('x-frame-options') || '';
+      const rp = h.get('referrer-policy') || '';
+      const pp = h.get('permissions-policy') || '';
+      const serverBanner = h.get('server') || h.get('x-powered-by') || null;
+
+      const checks: Array<{
+        header: string;
+        present: boolean;
+        value: string;
+        status: 'pass' | 'warn' | 'fail';
+        guidance: string;
+      }> = [
+        {
+          header: 'HTTPS Transport',
+          present: isHttps,
+          value: isHttps ? 'Enabled' : 'Plain HTTP',
+          status: isHttps ? 'pass' : 'fail',
+          guidance: isHttps ? 'Encrypted transport active.' : 'Redirect all HTTP traffic to HTTPS.',
+        },
+        {
+          header: 'Strict-Transport-Security',
+          present: Boolean(hsts),
+          value: hsts.slice(0, 120) || 'Missing',
+          status: hsts ? 'pass' : isHttps ? 'warn' : 'fail',
+          guidance: hsts ? 'HSTS instructs browsers to enforce HTTPS.' : 'Add max-age=31536000; includeSubDomains.',
+        },
+        {
+          header: 'Content-Security-Policy',
+          present: Boolean(csp),
+          value: csp ? `${csp.slice(0, 90)}${csp.length > 90 ? '…' : ''}` : 'Missing',
+          status: csp ? 'pass' : 'warn',
+          guidance: csp ? 'CSP helps mitigate XSS and injection risks.' : 'Define a restrictive Content-Security-Policy.',
+        },
+        {
+          header: 'X-Content-Type-Options',
+          present: Boolean(xcto),
+          value: xcto.slice(0, 60) || 'Missing',
+          status: xcto.toLowerCase() === 'nosniff' ? 'pass' : 'warn',
+          guidance: 'Set X-Content-Type-Options: nosniff to prevent MIME sniffing.',
+        },
+        {
+          header: 'Clickjacking Guard (X-Frame-Options / frame-ancestors)',
+          present: Boolean(xfo) || /frame-ancestors/i.test(csp),
+          value: xfo || (/frame-ancestors/i.test(csp) ? 'Via CSP frame-ancestors' : 'Missing'),
+          status: xfo || /frame-ancestors/i.test(csp) ? 'pass' : 'warn',
+          guidance: 'Set X-Frame-Options: DENY/SAMEORIGIN or CSP frame-ancestors.',
+        },
+        {
+          header: 'Referrer-Policy',
+          present: Boolean(rp),
+          value: rp.slice(0, 80) || 'Missing',
+          status: rp ? 'pass' : 'warn',
+          guidance: 'Use strict-origin-when-cross-origin or no-referrer.',
+        },
+        {
+          header: 'Permissions-Policy',
+          present: Boolean(pp),
+          value: pp ? `${pp.slice(0, 90)}${pp.length > 90 ? '…' : ''}` : 'Missing',
+          status: pp ? 'pass' : 'warn',
+          guidance: 'Restrict unused browser features (camera, mic, geolocation, usb).',
+        },
+      ];
+
+      const passed = checks.filter((c) => c.status === 'pass').length;
+      const failed = checks.filter((c) => c.status === 'fail').length;
+      const score = Math.max(0, Math.min(100, Math.round(((passed * 100) / checks.length) - failed * 12)));
+      const grade: 'A' | 'B' | 'C' | 'D' | 'F' =
+        score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 60 ? 'C' : score >= 45 ? 'D' : 'F';
+
+      emitRuntimeEvent('system', `CyberCore passive header check run (grade ${grade}).`);
+      res.json({
+        headerAudit: {
+          url: currentUrl,
+          status: response.status,
+          checkedAt: Date.now(),
+          score,
+          grade,
+          checks,
+          serverInfoDisclosure: serverBanner ? serverBanner.slice(0, 120) : null,
+        },
+      });
+      return;
+    }
+
+    if (mode === 'threat_model' || mode === 'log_triage' || mode === 'cve_review') {
+      const targetSummary = typeof req.body?.targetSummary === 'string' ? req.body.targetSummary.trim() : '';
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+      if (!targetSummary || !content || content.length > 5000) {
+        res.status(400).json({ error: 'Provide an authorized target summary and material (1–5,000 characters).' });
+        return;
+      }
+      try {
+        const report = await runCyberCoreAnalysis({ mode, targetSummary, content });
+        emitRuntimeEvent('system', `CyberCore defensive review completed (${mode}, ${report.findings.length} findings).`);
+        res.json({ report });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'CyberCore defensive analysis failed.' });
+      }
+      return;
+    }
+
+    res.status(400).json({ error: 'Invalid CyberCore assessment mode.' });
+  });
+
+  app.post('/api/mark2/ai-lab', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const goal = typeof req.body?.goal === 'string' ? req.body.goal.trim() : '';
+    const hardware = typeof req.body?.hardware === 'string' ? req.body.hardware.trim() : '';
+    if (!goal || goal.length > 1200) {
+      res.status(400).json({ error: 'Describe your AI Lab goal (1–1,200 characters).' });
+      return;
+    }
+    const discoveredModels = getAvailableModels()
+      .filter((m) => m.available)
+      .map((m) => m.id);
+    try {
+      const report = await runAiLabComparison({ goal, hardware, discoveredModels });
+      emitRuntimeEvent('system', 'AI Lab model comparison generated.');
+      res.json({ report });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'AI Lab evaluation failed.' });
+    }
   });
 
   // Catch-all for unknown /api routes

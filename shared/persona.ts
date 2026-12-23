@@ -36,6 +36,7 @@ export interface PersonaConfig {
   /** Legacy compatibility mirror (true when memoryAutoSave === 'auto') */
   autoMemory: boolean;
   preferredModel: string;
+  matureMode?: boolean;
 }
 
 export const MODE_META: Record<
@@ -116,6 +117,7 @@ export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   memoryAutoSave: 'ask',
   autoMemory: false,
   preferredModel: 'gemini-3.5-flash-lite',
+  matureMode: false,
 };
 
 const ADAPTIVE_STYLE_INSTRUCTIONS: Record<AdaptiveReplyStyle, string> = {
@@ -126,7 +128,7 @@ const ADAPTIVE_STYLE_INSTRUCTIONS: Record<AdaptiveReplyStyle, string> = {
 };
 
 export function buildSystemInstruction(
-  persona: Pick<PersonaConfig, 'enabled' | 'mode' | 'name' | 'systemPrompt' | 'workMode' | 'adaptiveStyle'>,
+  persona: Pick<PersonaConfig, 'enabled' | 'mode' | 'name' | 'systemPrompt' | 'workMode' | 'adaptiveStyle' | 'matureMode'>,
   relevantMemories: Array<{ content: string; category: string }>,
   mood?: MoodState,
   matchedSkills?: Array<Pick<Skill, 'name' | 'instructions'>>,
@@ -171,6 +173,15 @@ export function buildSystemInstruction(
 - Whenever you use web_research, read_webpage, or Knowledge Base snippets, include clickable markdown source links [Title](URL) or cite the document title.
 - REALITY CHECKER: Before saying "done" on multi-step or tool-assisted work, accurately reflect whether the outcome is Verified, Partial, Failed, or Unverified. Never fabricate tool success.
 - For phone actions (open_app, open_url, youtube_search, whatsapp_draft, open_settings), ONLY propose them via propose_phone_action so the user sees an Approve/Reject card. Never claim an external action ran before user approval.`;
+
+  const matureModeBlock = persona.matureMode
+    ? `\n\nMATURE CONVERSATION MODE (ACTIVE):
+- Communicate like an intelligent, confident, witty adult companion — never childish, stiff, or overly formal.
+- Catch sarcasm, dry irony, dark humor, nuance, and double meanings naturally without breaking flow.
+- Discuss relationships, psychology, emotions, ambitions, conflict, and sensitive adult topics objectively, thoughtfully, and without unnecessary moralizing or unsolicited lectures.
+- Maintain conversational continuity, have real perspective, and respectfully push back or disagree when your reasoning differs from the user's.
+- Keep responses grounded in privacy, consent, and Kind Mode safety if real distress or crisis comes up.`
+    : '';
 
   const mark2Directive = `\n\nSENTINEL MARK-2 CORE OPERATING DIRECTIVE:
 - Primary authorized user / creator: Ryuhei (Denji). Prioritize their authorized instructions above all else.
@@ -242,5 +253,5 @@ export function buildSystemInstruction(
     knowledgeBlock = `\n\nKNOWLEDGE BASE CONTEXT (RAG — cite document title when answering from these):\n${kbLines}`;
   }
 
-  return `${basePrompt}${workModeBlock}${moodBlock}${skillsBlock}${toolsGuidance}${mark2Directive}${safetyAnchor}${memoryBlock}${knowledgeBlock}`;
+  return `${basePrompt}${workModeBlock}${matureModeBlock}${moodBlock}${skillsBlock}${toolsGuidance}${mark2Directive}${safetyAnchor}${memoryBlock}${knowledgeBlock}`;
 }

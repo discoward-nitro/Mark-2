@@ -47,6 +47,8 @@ import {
   getLastDiscoveryAt,
   getProviderDiagnostics,
   getRecommendedDefaultModelId,
+  interpretHoloCommand,
+  interpretIntegrationCommand,
   orchestrateMultiAgent,
   runAiLabComparison,
   runCyberCoreAnalysis,
@@ -87,6 +89,17 @@ import {
   listWebhooks,
   sendSignedWebhook,
 } from './server/core/webhooks.ts';
+import {
+  buildProviderAuthUrl,
+  completeProviderOAuthCallback,
+  createScheduledPost,
+  deleteScheduledPost,
+  disconnectIntegration,
+  executeIntegrationAction,
+  listAllIntegrationStatuses,
+  listScheduledPosts,
+} from './server/integrations/hub.ts';
+import { renderOAuthResultHtml } from './server/integrations/oauthState.ts';
 import { fetchGitHubRepoZip } from './server/research/githubFetch.ts';
 import { assertSafePublicUrl } from './server/research/ssrfGuard.ts';
 import { readPublicWebpage } from './server/research/webResearch.ts';
@@ -98,6 +111,8 @@ import {
   uploadVideoToYouTube,
 } from './server/youtube.ts';
 import { PHASE_FEATURE_FLAGS } from './shared/featureFlags.ts';
+import { DEFAULT_HOLO_SCENE, parseLocalHoloCommand, sanitizeHoloConfig } from './shared/holoScene.ts';
+import type { IntegrationProviderId } from './shared/integrations.ts';
 import { BASE_MARK2_CAPABILITIES, type Mark2CapabilityEntry } from './shared/mark2.ts';
 import { inspectMemorySafety } from './shared/memoryGuard.ts';
 import { sanitizeMoodState } from './shared/mood.ts';
@@ -416,6 +431,7 @@ async function startServer() {
     const persona = {
       enabled: typeof personaInput.enabled === 'boolean' ? personaInput.enabled : true,
       mode,
+      matureMode: Boolean(personaInput.matureMode),
       name:
         typeof personaInput.name === 'string' && personaInput.name.trim()
           ? personaInput.name.trim().slice(0, 60)
@@ -1394,6 +1410,204 @@ async function startServer() {
       res.json({ report });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'AI Lab evaluation failed.' });
+    }
+  });
+
+  // --- UNIVERSAL API INTEGRATIONS (YouTube, Instagram, Discord, GitHub, Telegram, Google) ---
+  const VALID_PROVIDERS = new Set<string>(['youtube', 'instagram', 'discord', 'github', 'telegram', 'google']);
+  const OAUTH_HUB_PROVIDERS = new Set<string>(['instagram', 'discord', 'github', 'google']);
+
+  app.get('/api/integrations', requireOwnerSession, (_req, res) => {
+    res.json({
+      integrations: listAllIntegrationStatuses(),
+      scheduledPosts: listScheduledPosts(),
+    });
+  });
+
+  app.get('/api/integrations/:provider/auth-url', requireOwnerSession, (req, res) => {
+    const provider = String(req.params.provider || '').toLowerCase();
+    if (!VALID_PROVIDERS.has(provider)) {
+      res.status(404).json({ error: 'Unknown integration provider.' });
+      return;
+    }
+    if (provider === 'youtube') {
+      const result = createYouTubeAuthUrl();
+      res.status(result.ok ? 200 : 400).json(result);
+      return;
+    }
+    const result = buildProviderAuthUrl(provider as IntegrationProviderId, res);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  const handleHubOAuthCallback = async (req: express.Request, res: express.Response) => {
+    const provider = String(req.params.provider || '').toLowerCase();
+    if (!OAUTH_HUB_PROVIDERS.has(provider)) {
+      res.status(404).send(renderOAuthResultHtml(provider || 'provider', false, 'Unsupported OAuth callback.'));
+      return;
+    }
+    const result = await completeProviderOAuthCallback(
+      provider as 'instagram' | 'discord' | 'github' | 'google',
+      req,
+      res
+    );
+    if (result.ok) {
+      emitRuntimeEvent('system', `Connected ${provider} integration via official OAuth.`);
+      res.status(200).send(renderOAuthResultHtml(provider, true));
+    } else {
+      res.status(400).send(renderOAuthResultHtml(provider, false, result.error));
+    }
+  };
+  // Register both with and without trailing slash per OAuth rules
+  app.get('/api/integrations/:provider/callback', (req, res) => {
+    void handleHubOAuthCallback(req, res);
+  });
+  app.get('/api/integrations/:provider/callback/', (req, res) => {
+    void handleHubOAuthCallback(req, res);
+  });
+
+  app.post('/api/integrations/:provider/disconnect', requireOwnerSession, (req, res) => {
+    const provider = String(req.params.provider || '').toLowerCase();
+    if (!VALID_PROVIDERS.has(provider)) {
+      res.status(404).json({ error: 'Unknown integration provider.' });
+      return;
+    }
+    disconnectIntegration(provider as IntegrationProviderId);
+    emitRuntimeEvent('system', `Disconnected ${provider} integration.`);
+    res.json({ integrations: listAllIntegrationStatuses() });
+  });
+
+  app.post('/api/integrations/:provider/action', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const provider = String(req.params.provider || '').toLowerCase();
+    if (!VALID_PROVIDERS.has(provider)) {
+      res.status(404).json({ error: 'Unknown integration provider.' });
+      return;
+    }
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
+    const approved = req.body?.approved === true;
+    const result = await executeIntegrationAction(provider as IntegrationProviderId, action, params, approved);
+    res.status(result.ok ? 200 : result.requiresConfirmation ? 403 : 400).json(result);
+  });
+
+  app.get('/api/integrations/schedule', requireOwnerSession, (_req, res) => {
+    res.json({ scheduledPosts: listScheduledPosts() });
+  });
+
+  app.post('/api/integrations/schedule', requireOwnerSession, (req, res) => {
+    const body = req.body ?? {};
+    const provider = body.provider === 'youtube' ? 'youtube' : 'instagram';
+    const contentType =
+      body.contentType === 'video' || body.contentType === 'short' || body.contentType === 'photo'
+        ? body.contentType
+        : 'reel';
+    const post = createScheduledPost({
+      provider,
+      contentType,
+      title: typeof body.title === 'string' ? body.title : 'Scheduled Post',
+      caption: typeof body.caption === 'string' ? body.caption : '',
+      mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : undefined,
+      scheduledFor:
+        typeof body.scheduledFor === 'string'
+          ? body.scheduledFor
+          : new Date(Date.now() + 86400_000).toISOString().slice(0, 16),
+      note: typeof body.note === 'string' ? body.note : undefined,
+    });
+    res.status(201).json({ post, scheduledPosts: listScheduledPosts() });
+  });
+
+  app.delete('/api/integrations/schedule/:id', requireOwnerSession, (req, res) => {
+    const removed = deleteScheduledPost(String(req.params.id || ''));
+    if (!removed) {
+      res.status(404).json({ error: 'Scheduled post not found.' });
+      return;
+    }
+    res.json({ scheduledPosts: listScheduledPosts() });
+  });
+
+  app.post('/api/integrations/command', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const command = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    if (!command || command.length > 600) {
+      res.status(400).json({ error: 'Enter a command between 1 and 600 characters.' });
+      return;
+    }
+    const statuses = listAllIntegrationStatuses();
+    try {
+      const interpreted = await interpretIntegrationCommand({
+        command,
+        statuses: statuses.map((s) => ({ id: s.id, connected: s.connected, configured: s.configured })),
+      });
+      let parsedParams: Record<string, string | number | boolean> = {};
+      try {
+        const rawObj = JSON.parse(interpreted.paramsJson);
+        if (rawObj && typeof rawObj === 'object') {
+          for (const [k, v] of Object.entries(rawObj as Record<string, unknown>)) {
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+              parsedParams[k] = v;
+            }
+          }
+        }
+      } catch {
+        parsedParams = {};
+      }
+
+      const targetStatus = statuses.find((s) => s.id === interpreted.provider);
+      const isSchedule = interpreted.provider === 'schedule';
+      const canRun = isSchedule || Boolean(targetStatus?.connected);
+
+      // Automatically execute safe READ actions immediately when connected!
+      let autoResult: unknown = null;
+      let autoError: string | null = null;
+      if (!interpreted.requiresConfirmation && canRun && !isSchedule && interpreted.provider !== 'none') {
+        const exec = await executeIntegrationAction(
+          interpreted.provider as IntegrationProviderId,
+          interpreted.action,
+          parsedParams,
+          false
+        );
+        if (exec.ok) autoResult = exec.data;
+        else autoError = exec.error || 'Action failed.';
+      }
+
+      res.json({
+        plan: {
+          understood: interpreted.provider !== 'none',
+          provider: interpreted.provider,
+          action: interpreted.action,
+          summary: interpreted.summary,
+          params: parsedParams,
+          requiresConfirmation: interpreted.requiresConfirmation,
+          confirmationReason: interpreted.confirmationReason,
+          canExecuteNow: canRun,
+          missingRequirement: !canRun && targetStatus
+            ? targetStatus.configured
+              ? `Connect your ${targetStatus.name} account first.`
+              : `Missing env var(s): ${targetStatus.missingEnvVars.join(', ')}`
+            : undefined,
+        },
+        autoResult,
+        autoError,
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to interpret command.' });
+    }
+  });
+
+  // --- HOLO PLAYGROUND: AI Structured 3D Scene Generator ---
+  app.post('/api/holo/interpret', requireOwnerSession, aiRateLimit, async (req, res) => {
+    const command = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    if (!command || command.length > 400) {
+      res.status(400).json({ error: 'Command must be between 1 and 400 characters.' });
+      return;
+    }
+    const baseConfig = sanitizeHoloConfig(req.body?.currentConfig, DEFAULT_HOLO_SCENE);
+    try {
+      const aiRaw = await interpretHoloCommand({ command, currentConfig: baseConfig as unknown as Record<string, unknown> });
+      const config = sanitizeHoloConfig(aiRaw as Partial<typeof DEFAULT_HOLO_SCENE>, baseConfig);
+      res.json({ config, source: 'ai' });
+    } catch {
+      // Seamless local fallback so the 3D playground stays responsive even on quota limits
+      const config = parseLocalHoloCommand(command, baseConfig);
+      res.json({ config, source: 'local_fallback' });
     }
   });
 

@@ -29,6 +29,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
 }) => {
   const [name, setName] = useState(persona.name);
   const [enabled, setEnabled] = useState(persona.enabled);
+  const [matureMode, setMatureMode] = useState(Boolean(persona.matureMode));
   const [mode, setMode] = useState<AssistantMode>(persona.mode);
   const [systemPrompt, setSystemPrompt] = useState(persona.systemPrompt);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -36,6 +37,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
   useEffect(() => {
     setName(persona.name);
     setEnabled(persona.enabled);
+    setMatureMode(Boolean(persona.matureMode));
     setMode(persona.mode);
     setSystemPrompt(persona.systemPrompt);
   }, [persona]);
@@ -51,6 +53,7 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
       ...persona,
       name: name.trim().slice(0, 60) || 'SENTINEL',
       enabled,
+      matureMode,
       mode,
       systemPrompt: systemPrompt.trim().slice(0, 4000) || DEFAULT_SENTINEL_PERSONA_PROMPT,
     });
@@ -130,6 +133,41 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
               <span
                 className={`w-5 h-5 rounded-full bg-white transition-transform ${
                   enabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+
+        {/* Dedicated Mature Conversation Mode Toggle */}
+        <div className="hud-glass rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-white">Mature Conversation Mode</div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Confident, witty, natural adult conversation. Understands sarcasm, dry humor, and nuance; discusses
+              relationships, psychology, emotions, and complex topics objectively without robotic lectures. Still
+              respects privacy, consent, and Kind Mode safety.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={matureMode}
+            onClick={() => {
+              const nextVal = !matureMode;
+              setMatureMode(nextVal);
+              void onSavePersona({ ...persona, matureMode: nextVal });
+            }}
+            className="relative min-h-[44px] min-w-[60px] flex items-center justify-center shrink-0"
+          >
+            <span
+              className={`w-12 h-7 rounded-full transition-colors flex items-center px-1 ${
+                matureMode ? 'bg-[var(--hud-accent-strong)]' : 'bg-slate-700'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                  matureMode ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </span>

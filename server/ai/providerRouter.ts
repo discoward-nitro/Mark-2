@@ -2328,3 +2328,153 @@ ${params.discoveredModels.slice(0, 20).join(', ') || 'gemini-3.5-flash-lite, gem
   };
 }
 
+// --- HOLO PLAYGROUND: AI Structured 3D Scene Interpreter ---
+export async function interpretHoloCommand(params: {
+  command: string;
+  currentConfig: Record<string, unknown>;
+}): Promise<{
+  shape: string;
+  label: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  interactionMode: string;
+  particleCount: number;
+  particleSize: number;
+  gravity: number;
+  spinSpeed: number;
+  turbulence: number;
+  cameraZoom: number;
+  morphSpeed: number;
+  summary: string;
+}> {
+  const result = await generateStructuredJson<Record<string, unknown>>(
+    `You translate natural language commands into a structured 3D particle scene config for SENTINEL's Three.js Holo Playground.
+Valid shapes: sphere, galaxy, planet, dragon, face, eye, dna, torus, vortex, heart.
+Valid interactionMode: orbit, follow, attract, repel.
+Colors must be 6-digit hex strings (e.g. #00E5FF, #1E88FF, #FFB300, #FF1744, #A855F7).
+Keep changes relative to current config unless the user asks for a brand-new scene.
+
+CURRENT CONFIG:
+${JSON.stringify(params.currentConfig).slice(0, 600)}
+
+USER COMMAND:
+${params.command.slice(0, 400)}`,
+    {
+      type: Type.OBJECT,
+      properties: {
+        shape: { type: Type.STRING },
+        label: { type: Type.STRING },
+        primaryColor: { type: Type.STRING },
+        secondaryColor: { type: Type.STRING },
+        accentColor: { type: Type.STRING },
+        interactionMode: { type: Type.STRING },
+        particleCount: { type: Type.NUMBER },
+        particleSize: { type: Type.NUMBER },
+        gravity: { type: Type.NUMBER },
+        spinSpeed: { type: Type.NUMBER },
+        turbulence: { type: Type.NUMBER },
+        cameraZoom: { type: Type.NUMBER },
+        morphSpeed: { type: Type.NUMBER },
+        summary: { type: Type.STRING },
+      },
+      required: [
+        'shape',
+        'label',
+        'primaryColor',
+        'secondaryColor',
+        'accentColor',
+        'interactionMode',
+        'particleCount',
+        'particleSize',
+        'gravity',
+        'spinSpeed',
+        'turbulence',
+        'cameraZoom',
+        'morphSpeed',
+        'summary',
+      ],
+    }
+  );
+
+  return {
+    shape: String(result.shape || params.currentConfig.shape || 'galaxy'),
+    label: String(result.label || 'Holographic Creation').slice(0, 60),
+    primaryColor: String(result.primaryColor || '#00E5FF'),
+    secondaryColor: String(result.secondaryColor || '#1E88FF'),
+    accentColor: String(result.accentColor || '#FFB300'),
+    interactionMode: String(result.interactionMode || 'orbit'),
+    particleCount: Number(result.particleCount) || 9000,
+    particleSize: Number(result.particleSize) || 2.6,
+    gravity: Number.isFinite(Number(result.gravity)) ? Number(result.gravity) : 0.15,
+    spinSpeed: Number.isFinite(Number(result.spinSpeed)) ? Number(result.spinSpeed) : 0.45,
+    turbulence: Number.isFinite(Number(result.turbulence)) ? Number(result.turbulence) : 0.25,
+    cameraZoom: Number.isFinite(Number(result.cameraZoom)) ? Number(result.cameraZoom) : 12.5,
+    morphSpeed: Number.isFinite(Number(result.morphSpeed)) ? Number(result.morphSpeed) : 2.4,
+    summary: String(result.summary || 'Scene updated.').slice(0, 180),
+  };
+}
+
+// --- UNIVERSAL INTEGRATIONS: Natural Language Command Planner ---
+export async function interpretIntegrationCommand(params: {
+  command: string;
+  statuses: Array<{ id: string; connected: boolean; configured: boolean }>;
+}): Promise<{
+  provider: string;
+  action: string;
+  summary: string;
+  paramsJson: string;
+  requiresConfirmation: boolean;
+  confirmationReason: string;
+}> {
+  const result = await generateStructuredJson<{
+    provider?: string;
+    action?: string;
+    summary?: string;
+    paramsJson?: string;
+    requiresConfirmation?: boolean;
+    confirmationReason?: string;
+  }>(
+    `You map a user's natural-language command to SENTINEL's Universal Integration actions.
+Available providers and actions:
+- youtube: channel_info (read), recent_videos (read), analytics (read, {days}), comments (read), playlists (read), reply_comment (WRITE, {parentId, text}), create_playlist (WRITE, {title, description, privacyStatus})
+- instagram: insights (read), recent_media (read), publish_photo (WRITE, {mediaUrl, caption}), publish_reel (WRITE, {mediaUrl, caption}), reply_comment (WRITE, {commentId, message})
+- discord: guilds (read), send_message (WRITE, {channelId, content})
+- github: repos (read), workflows (read, {repo}), create_issue (WRITE, {repo, title, body})
+- telegram: bot_info (read), updates (read), send_message (WRITE, {chatId, text})
+- google: calendar_events (read), drive_files (read), gmail_summary (read)
+- schedule: draft_post (WRITE, {provider, contentType, title, caption, scheduledFor})
+- none: none (if command doesn't map to an integration)
+
+Rule: ANY publish, upload, reply, send_message, create_issue, create_playlist, or schedule action MUST set requiresConfirmation = true.
+
+PROVIDER STATUS:
+${JSON.stringify(params.statuses)}
+
+USER COMMAND:
+${params.command.slice(0, 600)}`,
+    {
+      type: Type.OBJECT,
+      properties: {
+        provider: { type: Type.STRING },
+        action: { type: Type.STRING },
+        summary: { type: Type.STRING },
+        paramsJson: { type: Type.STRING },
+        requiresConfirmation: { type: Type.BOOLEAN },
+        confirmationReason: { type: Type.STRING },
+      },
+      required: ['provider', 'action', 'summary', 'paramsJson', 'requiresConfirmation', 'confirmationReason'],
+    }
+  );
+
+  return {
+    provider: String(result.provider || 'none').toLowerCase(),
+    action: String(result.action || 'none').toLowerCase(),
+    summary: String(result.summary || 'Parsed integration command.').slice(0, 260),
+    paramsJson: String(result.paramsJson || '{}').slice(0, 1000),
+    requiresConfirmation: Boolean(result.requiresConfirmation),
+    confirmationReason: String(result.confirmationReason || '').slice(0, 220),
+  };
+}
+
+

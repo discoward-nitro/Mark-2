@@ -10,6 +10,8 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
+  Orbit,
+  PlugZap,
   Plus,
   Settings,
   Shield,
@@ -78,10 +80,12 @@ import {
   type AttachedChatImage,
   type PendingMemoryCandidate,
 } from './components/ChatView';
+import { ConnectionsView } from './components/ConnectionsView';
 import { CoreLogo } from './components/CoreLogo';
 import { EvolveView } from './components/EvolveView';
 import { HistoryDrawer, HistoryList } from './components/HistoryDrawer';
 import { HoloBackground } from './components/HoloBackground';
+import { HoloPlaygroundView } from './components/HoloPlaygroundView';
 import { Mark2CommandCenter } from './components/Mark2CommandCenter';
 import { MemoryView } from './components/MemoryView';
 import { ModeQuickPicker } from './components/ModeQuickPicker';
@@ -167,6 +171,8 @@ import {
 type TabId =
   | 'chat'
   | 'mark2'
+  | 'connections'
+  | 'holo'
   | 'memory'
   | 'skills'
   | 'agents'
@@ -231,7 +237,7 @@ const DEFAULT_TTS_PROVIDER: CustomTtsStatus = {
   usageCount: 0,
 };
 
-const MORE_TABS: TabId[] = ['mark2', 'memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
+const MORE_TABS: TabId[] = ['mark2', 'connections', 'holo', 'memory', 'ops', 'browser', 'evolve', 'persona', 'system', 'settings'];
 
 function detectModeSwitchCommand(input: string): AssistantMode | null {
   const cleaned = input.trim().toLowerCase();
@@ -1506,6 +1512,7 @@ export default function App() {
             mode: effectiveMode,
             workMode: persona.workMode,
             adaptiveStyle: persona.adaptiveStyle,
+            matureMode: Boolean(persona.matureMode),
             name: persona.name,
             systemPrompt: persona.systemPrompt,
           },
@@ -1752,6 +1759,8 @@ export default function App() {
   }> = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'mark2', label: 'Mark-2', icon: Shield },
+    { id: 'connections', label: 'Connections', icon: PlugZap },
+    { id: 'holo', label: 'Holo 3D', icon: Orbit },
     { id: 'skills', label: 'Skills', icon: Wrench },
     { id: 'agents', label: 'Agents', icon: Bot },
     { id: 'studio', label: 'Studio', icon: Clapperboard },
@@ -1781,6 +1790,8 @@ export default function App() {
   const tabTitles: Record<TabId, string> = {
     chat: activeAgent ? activeAgent.name : activeConversation?.title || persona.name,
     mark2: 'Mark-2 Command Center',
+    connections: 'Connections Manager',
+    holo: '3D Holo Playground',
     memory: 'Memory & RAG Vault',
     skills: 'Skills',
     agents: 'Agent Forge',
@@ -2041,6 +2052,20 @@ export default function App() {
                 appendActivityLog({ kind: 'system', title, details, status })
               }
             />
+          )}
+
+          {activeTab === 'connections' && (
+            <ConnectionsView
+              sessionToken={sessionToken}
+              isOnline={isOnline}
+              onLogActivity={(title, details, status) =>
+                appendActivityLog({ kind: 'system', title, details, status })
+              }
+            />
+          )}
+
+          {activeTab === 'holo' && (
+            <HoloPlaygroundView sessionToken={sessionToken} isOnline={isOnline} />
           )}
 
           {activeTab === 'memory' && (

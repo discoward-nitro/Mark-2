@@ -179,6 +179,7 @@ function normalizePersona(parsed: Partial<PersonaConfig> | null | undefined): Pe
       parsed.preferredModel.trim() !== 'gemini-4-hydrogen'
         ? parsed.preferredModel.slice(0, 140)
         : DEFAULT_PERSONA_CONFIG.preferredModel,
+    matureMode: Boolean(parsed.matureMode),
   };
 }
 

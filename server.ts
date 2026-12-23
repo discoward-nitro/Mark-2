@@ -116,6 +116,7 @@ import type { IntegrationProviderId } from './shared/integrations.ts';
 import { BASE_MARK2_CAPABILITIES, type Mark2CapabilityEntry } from './shared/mark2.ts';
 import { inspectMemorySafety } from './shared/memoryGuard.ts';
 import { sanitizeMoodState } from './shared/mood.ts';
+import { sanitizeCharacterProfile, type CharacterProfile } from './shared/characters.ts';
 import { buildSystemInstruction, type AssistantMode } from './shared/persona.ts';
 import {
   DEFAULT_LIMIT_PROOF_CONFIG,
@@ -567,13 +568,21 @@ async function startServer() {
     // Wave A: Match any keyword trigger tasks non-blockingly
     const triggeredTasks = matchTriggerTasks(message);
 
+    const activeCharacters: CharacterProfile[] = Array.isArray(body.activeCharacters)
+      ? body.activeCharacters
+          .slice(0, 3)
+          .map((c: unknown) => sanitizeCharacterProfile(c))
+          .filter((c: CharacterProfile | null): c is CharacterProfile => c !== null)
+      : [];
+
     const systemInstruction = buildSystemInstruction(
       persona,
       safeMemories,
       mood,
       matchedSkills,
       activeAgent,
-      knowledgeSnippets
+      knowledgeSnippets,
+      activeCharacters
     );
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

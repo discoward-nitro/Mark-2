@@ -97,6 +97,13 @@ import { SettingsView, type SettingsSubTab } from './components/SettingsView';
 import { SkillsView } from './components/SkillsView';
 import { StudioView } from './components/StudioView';
 import { SystemMapView } from './components/SystemMapView';
+import {
+  ACTIVE_CHARACTER_IDS_KEY,
+  BUILTIN_CHARACTERS,
+  CHARACTERS_STORAGE_KEY,
+  sanitizeCharacterProfile,
+  type CharacterProfile,
+} from '../shared/characters';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSpeech } from './hooks/useSpeech';
 import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
@@ -279,6 +286,47 @@ export default function App() {
 
   // --- Core App Data ---
   const [persona, setPersona] = useState<PersonaConfig>(() => loadLocalPersona());
+  const [customCharacters, setCustomCharacters] = useState<CharacterProfile[]>(() => {
+    try {
+      const raw = localStorage.getItem(CHARACTERS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((c) => sanitizeCharacterProfile(c)).filter((c): c is CharacterProfile => c !== null)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeCharacterIds, setActiveCharacterIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(ACTIVE_CHARACTER_IDS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string').slice(0, 3) : [];
+    } catch {
+      return [];
+    }
+  });
+  const activeCharacters = [...BUILTIN_CHARACTERS, ...customCharacters].filter((c) =>
+    activeCharacterIds.includes(c.id)
+  );
+  const handleSaveCustomCharacters = useCallback((next: CharacterProfile[]) => {
+    setCustomCharacters(next);
+    try {
+      localStorage.setItem(CHARACTERS_STORAGE_KEY, JSON.stringify(next.slice(0, 20)));
+    } catch {
+      // Ignore quota
+    }
+  }, []);
+  const handleChangeActiveCharacterIds = useCallback((nextIds: string[]) => {
+    const trimmed = nextIds.slice(0, 3);
+    setActiveCharacterIds(trimmed);
+    try {
+      localStorage.setItem(ACTIVE_CHARACTER_IDS_KEY, JSON.stringify(trimmed));
+    } catch {
+      // Ignore quota
+    }
+  }, []);
   const [mood, setMood] = useState<MoodState>(() => loadLocalMood());
   const [memories, setMemories] = useState<MemoryItem[]>(() => loadLocalMemories());
   const [pendingMemories, setPendingMemories] = useState<PendingMemoryCandidate[]>([]);
@@ -1532,6 +1580,7 @@ export default function App() {
                 rules: activeAgent.rules,
               }
             : null,
+          activeCharacters,
           allowedTools: activeAgent ? activeAgent.allowedTools : undefined,
           notes,
           reminders,
@@ -1687,9 +1736,13 @@ export default function App() {
         const replyEvent = detectReplyVoiceEvent(fullReply, mood);
         const matchedClip = selectMatchingVoiceClip(voiceClips, replyEvent, effectiveMode);
         if (persona.voiceEnabled) {
+          const leadChar = activeCharacters[0];
           speech.speakText(fullReply, assistantMsgId, {
             mode: effectiveMode,
             preClipId: matchedClip?.id,
+            pitch: leadChar?.voicePreset.pitch,
+            speechRate: leadChar?.voicePreset.rate,
+            voiceName: leadChar?.voicePreset.voiceName,
           });
         } else if (matchedClip) {
           void speech.playVoiceClip(matchedClip.id);
@@ -2006,7 +2059,14 @@ export default function App() {
               speechError={speech.speechError}
               onClearSpeechError={speech.clearSpeechError}
               onToggleListening={speech.toggleListening}
-              onSpeakMessage={(text, id) => speech.speakText(text, id)}
+              onSpeakMessage={(text, id) => {
+                const leadChar = activeCharacters[0];
+                speech.speakText(text, id, {
+                  pitch: leadChar?.voicePreset.pitch,
+                  speechRate: leadChar?.voicePreset.rate,
+                  voiceName: leadChar?.voicePreset.voiceName,
+                });
+              }}
               onStopSpeaking={speech.stopSpeaking}
               draftText={draftText}
               onDraftChange={setDraftText}
@@ -2218,6 +2278,22 @@ export default function App() {
               promptVersions={promptVersions}
               onSavePersona={handleSavePersona}
               onResetMood={handleResetMood}
+              customCharacters={customCharacters}
+              activeCharacterIds={activeCharacterIds}
+              onSaveCustomCharacters={handleSaveCustomCharacters}
+              onChangeActiveCharacterIds={handleChangeActiveCharacterIds}
+              onPreviewCharacterVoice={(character) =>
+                speech.speakText(
+                  `Hey, I'm ${character.name}. Ready to keep things interesting?`,
+                  `char_preview_${character.id}`,
+                  {
+                    forceSystemVoice: true,
+                    pitch: character.voicePreset.pitch,
+                    speechRate: character.voicePreset.rate,
+                    voiceName: character.voicePreset.voiceName,
+                  }
+                )
+              }
             />
           )}
 

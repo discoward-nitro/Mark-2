@@ -2335,6 +2335,10 @@ export async function interpretHoloCommand(params: {
 }): Promise<{
   shape: string;
   label: string;
+  renderMode: string;
+  showParticles: boolean;
+  animation: string;
+  physicsBounce: boolean;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
@@ -2347,16 +2351,19 @@ export async function interpretHoloCommand(params: {
   cameraZoom: number;
   morphSpeed: number;
   summary: string;
+  unsupportedReason?: string;
 }> {
   const result = await generateStructuredJson<Record<string, unknown>>(
-    `You translate natural language commands into a structured 3D particle scene config for SENTINEL's Three.js Holo Playground.
-Valid shapes: sphere, galaxy, planet, dragon, face, eye, dna, torus, vortex, heart.
+    `You translate natural language commands into a structured 3D model scene config for SENTINEL's Three.js 3D Hologram Engine.
+Valid composite 3D shapes: car, motorcycle, sword, castle, building, robot, animal, dragon, planet, galaxy, eye, face, dna, torus, vortex, heart, sphere.
+Valid renderMode: solid (high-contrast PBR 3D), wireframe (glowing mesh lines), hologram (translucent neon wireframe edges).
+Valid animation: idle, spin, hover, pulse, drive.
 Valid interactionMode: orbit, follow, attract, repel.
-Colors must be 6-digit hex strings (e.g. #00E5FF, #1E88FF, #FFB300, #FF1744, #A855F7).
-Keep changes relative to current config unless the user asks for a brand-new scene.
+Colors must be 6-digit hex strings (e.g. #00D4FF, #1E88FF, #FFB300, #FF1744, #A855F7).
+IMPORTANT: If the user asks for an object that is NOT in the valid shapes list (and cannot reasonably map to one), keep the current shape and set unsupportedReason honestly explaining that no procedural 3D template exists for it yet.
 
 CURRENT CONFIG:
-${JSON.stringify(params.currentConfig).slice(0, 600)}
+${JSON.stringify(params.currentConfig).slice(0, 700)}
 
 USER COMMAND:
 ${params.command.slice(0, 400)}`,
@@ -2365,6 +2372,10 @@ ${params.command.slice(0, 400)}`,
       properties: {
         shape: { type: Type.STRING },
         label: { type: Type.STRING },
+        renderMode: { type: Type.STRING },
+        showParticles: { type: Type.BOOLEAN },
+        animation: { type: Type.STRING },
+        physicsBounce: { type: Type.BOOLEAN },
         primaryColor: { type: Type.STRING },
         secondaryColor: { type: Type.STRING },
         accentColor: { type: Type.STRING },
@@ -2377,10 +2388,15 @@ ${params.command.slice(0, 400)}`,
         cameraZoom: { type: Type.NUMBER },
         morphSpeed: { type: Type.NUMBER },
         summary: { type: Type.STRING },
+        unsupportedReason: { type: Type.STRING },
       },
       required: [
         'shape',
         'label',
+        'renderMode',
+        'showParticles',
+        'animation',
+        'physicsBounce',
         'primaryColor',
         'secondaryColor',
         'accentColor',
@@ -2398,20 +2414,29 @@ ${params.command.slice(0, 400)}`,
   );
 
   return {
-    shape: String(result.shape || params.currentConfig.shape || 'galaxy'),
-    label: String(result.label || 'Holographic Creation').slice(0, 60),
-    primaryColor: String(result.primaryColor || '#00E5FF'),
+    shape: String(result.shape || params.currentConfig.shape || 'car'),
+    label: String(result.label || '3D Object').slice(0, 60),
+    renderMode: String(result.renderMode || params.currentConfig.renderMode || 'solid'),
+    showParticles:
+      typeof result.showParticles === 'boolean' ? result.showParticles : true,
+    animation: String(result.animation || params.currentConfig.animation || 'spin'),
+    physicsBounce: Boolean(result.physicsBounce),
+    primaryColor: String(result.primaryColor || '#00D4FF'),
     secondaryColor: String(result.secondaryColor || '#1E88FF'),
     accentColor: String(result.accentColor || '#FFB300'),
     interactionMode: String(result.interactionMode || 'orbit'),
-    particleCount: Number(result.particleCount) || 9000,
-    particleSize: Number(result.particleSize) || 2.6,
-    gravity: Number.isFinite(Number(result.gravity)) ? Number(result.gravity) : 0.15,
-    spinSpeed: Number.isFinite(Number(result.spinSpeed)) ? Number(result.spinSpeed) : 0.45,
-    turbulence: Number.isFinite(Number(result.turbulence)) ? Number(result.turbulence) : 0.25,
-    cameraZoom: Number.isFinite(Number(result.cameraZoom)) ? Number(result.cameraZoom) : 12.5,
+    particleCount: Number(result.particleCount) || 2800,
+    particleSize: Number(result.particleSize) || 2.0,
+    gravity: Number.isFinite(Number(result.gravity)) ? Number(result.gravity) : 0.25,
+    spinSpeed: Number.isFinite(Number(result.spinSpeed)) ? Number(result.spinSpeed) : 0.38,
+    turbulence: Number.isFinite(Number(result.turbulence)) ? Number(result.turbulence) : 0.18,
+    cameraZoom: Number.isFinite(Number(result.cameraZoom)) ? Number(result.cameraZoom) : 11.2,
     morphSpeed: Number.isFinite(Number(result.morphSpeed)) ? Number(result.morphSpeed) : 2.4,
-    summary: String(result.summary || 'Scene updated.').slice(0, 180),
+    summary: String(result.summary || 'Scene updated.').slice(0, 220),
+    unsupportedReason:
+      typeof result.unsupportedReason === 'string' && result.unsupportedReason.trim()
+        ? result.unsupportedReason.trim().slice(0, 260)
+        : undefined,
   };
 }
 

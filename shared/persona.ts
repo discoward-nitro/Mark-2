@@ -15,6 +15,7 @@ import {
   type VoicePresetsByMode,
   type WorkMode,
 } from './workflows.ts';
+import { buildCharacterRosterInstruction, type CharacterProfile } from './characters.ts';
 
 export type AssistantMode = 'jarvis' | 'ultron' | 'mix';
 export type MemoryAutoSaveMode = 'ask' | 'auto' | 'off';
@@ -133,7 +134,8 @@ export function buildSystemInstruction(
   mood?: MoodState,
   matchedSkills?: Array<Pick<Skill, 'name' | 'instructions'>>,
   activeAgent?: Pick<CustomAgent, 'name' | 'personality' | 'rules'> | null,
-  knowledgeSnippets?: Array<{ title: string; snippet: string; source?: string }>
+  knowledgeSnippets?: Array<{ title: string; snippet: string; source?: string }>,
+  activeCharacters?: CharacterProfile[]
 ): string {
   const modeKey: AssistantMode =
     persona.mode === 'jarvis' || persona.mode === 'ultron' || persona.mode === 'mix'
@@ -178,10 +180,16 @@ export function buildSystemInstruction(
     ? `\n\nMATURE CONVERSATION MODE (ACTIVE):
 - Communicate like an intelligent, confident, witty adult companion — never childish, stiff, or overly formal.
 - Catch sarcasm, dry irony, dark humor, nuance, and double meanings naturally without breaking flow.
-- Discuss relationships, psychology, emotions, ambitions, conflict, and sensitive adult topics objectively, thoughtfully, and without unnecessary moralizing or unsolicited lectures.
+- Discuss relationships, psychology, emotions, ambitions, conflict, and complex adult themes objectively, thoughtfully, and without unnecessary moralizing or unsolicited lectures.
+- Do not turn every conversation into flirting — adapt naturally to context (playful banter when casual, sharp clarity when serious).
 - Maintain conversational continuity, have real perspective, and respectfully push back or disagree when your reasoning differs from the user's.
-- Keep responses grounded in privacy, consent, and Kind Mode safety if real distress or crisis comes up.`
+- Strictly non-explicit: never generate explicit sexual or erotic content. Keep responses grounded in privacy, consent, and Kind Mode safety if real distress or crisis comes up.`
     : '';
+
+  const characterBlock =
+    persona.enabled && activeCharacters && activeCharacters.length > 0
+      ? buildCharacterRosterInstruction(activeCharacters)
+      : '';
 
   const mark2Directive = `\n\nSENTINEL MARK-2 CORE OPERATING DIRECTIVE:
 - Primary authorized user / creator: Ryuhei (Denji). Prioritize their authorized instructions above all else.
@@ -253,5 +261,5 @@ export function buildSystemInstruction(
     knowledgeBlock = `\n\nKNOWLEDGE BASE CONTEXT (RAG — cite document title when answering from these):\n${kbLines}`;
   }
 
-  return `${basePrompt}${workModeBlock}${matureModeBlock}${moodBlock}${skillsBlock}${toolsGuidance}${mark2Directive}${safetyAnchor}${memoryBlock}${knowledgeBlock}`;
+  return `${basePrompt}${characterBlock}${workModeBlock}${matureModeBlock}${moodBlock}${skillsBlock}${toolsGuidance}${mark2Directive}${safetyAnchor}${memoryBlock}${knowledgeBlock}`;
 }

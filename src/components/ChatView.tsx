@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { CustomAgent } from '../../shared/agents';
 import type { MoodState } from '../../shared/mood';
+import { detectCharacterExpression, EXPRESSION_META } from '../../shared/characters';
 import type { AssistantMode, PersonaConfig } from '../../shared/persona';
 import { PHONE_ACTION_LABELS, type ProposedPhoneAction } from '../../shared/phoneActions';
 import type { ChatMessage, MemoryCategory } from '../../shared/phases';
@@ -869,6 +870,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     <span className="truncate text-slate-500">{msg.modelUsed}</span>
                                   </>
                                 )}
+                                {msg.content && (() => {
+                                  const expr = detectCharacterExpression(msg.content);
+                                  if (expr === 'neutral') return null;
+                                  const em = EXPRESSION_META[expr];
+                                  return (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase tracking-wider leading-none ${em.motionClass}`}
+                                      style={{ borderColor: `${em.colorHex}66`, color: em.colorHex, backgroundColor: `${em.colorHex}14` }}
+                                    >
+                                      {em.label}
+                                    </span>
+                                  );
+                                })()}
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">

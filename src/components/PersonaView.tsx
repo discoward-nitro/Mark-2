@@ -8,6 +8,8 @@ import {
   type PersonaConfig,
 } from '../../shared/persona';
 import type { PromptVersion } from '../../shared/policy';
+import type { CharacterProfile } from '../../shared/characters';
+import { CharacterStudioPanel } from './CharacterStudioPanel';
 import { CoreLogo } from './CoreLogo';
 import { ModeSwitcher } from './ModeSwitcher';
 import { MoodReadout } from './MoodReadout';
@@ -18,6 +20,11 @@ interface PersonaViewProps {
   promptVersions: PromptVersion[];
   onSavePersona: (next: PersonaConfig) => Promise<void> | void;
   onResetMood: () => Promise<void> | void;
+  customCharacters?: CharacterProfile[];
+  activeCharacterIds?: string[];
+  onSaveCustomCharacters?: (next: CharacterProfile[]) => void;
+  onChangeActiveCharacterIds?: (nextIds: string[]) => void;
+  onPreviewCharacterVoice?: (character: CharacterProfile) => void;
 }
 
 export const PersonaView: React.FC<PersonaViewProps> = ({
@@ -26,6 +33,11 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
   promptVersions,
   onSavePersona,
   onResetMood,
+  customCharacters = [],
+  activeCharacterIds = [],
+  onSaveCustomCharacters,
+  onChangeActiveCharacterIds,
+  onPreviewCharacterVoice,
 }) => {
   const [name, setName] = useState(persona.name);
   const [enabled, setEnabled] = useState(persona.enabled);
@@ -107,6 +119,17 @@ export const PersonaView: React.FC<PersonaViewProps> = ({
 
         {/* Full Simulated Mood Readout */}
         <MoodReadout mood={mood} mode={mode} onResetMood={() => void onResetMood()} />
+
+        {/* Safe Character Studio & Multi-Character Dialogue Roster */}
+        {onSaveCustomCharacters && onChangeActiveCharacterIds && onPreviewCharacterVoice && (
+          <CharacterStudioPanel
+            customCharacters={customCharacters}
+            activeCharacterIds={activeCharacterIds}
+            onSaveCustomCharacters={onSaveCustomCharacters}
+            onChangeActiveCharacterIds={onChangeActiveCharacterIds}
+            onPreviewVoice={onPreviewCharacterVoice}
+          />
+        )}
 
         {/* Persona On / Off Toggle */}
         <div className="hud-glass rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
